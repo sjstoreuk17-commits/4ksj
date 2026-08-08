@@ -4,7 +4,7 @@
  */
 
 import { XtreamAuth, XtreamCategory, XtreamStream, XtreamSeries, XtreamSeriesInfo, XtreamEpisode } from '../types';
-import { fetchApiData } from '../services/proxyEngine';
+import { fetchApiData, resolveDirectMediaUrl, resolveDirectMediaUrlsBatch } from '../services/proxyEngine';
 
 export class XtreamService {
   private auth: XtreamAuth;
@@ -109,37 +109,69 @@ export class XtreamService {
     return this.forceHttp(url, isUsingAdminExport);
   }
 
-  generateCategoryM3U(items: (XtreamStream | XtreamSeries)[], type: 'movie' | 'series'): string {
+  async generateCategoryM3U(items: (XtreamStream | XtreamSeries)[], type: 'movie' | 'series', resolveDirect: boolean = false): Promise<string> {
     let m3u = "#EXTM3U\r\n";
-    items.forEach(item => {
+    const rawUrls = items.map(item => {
       const id = 'stream_id' in item ? item.stream_id : item.series_id;
       const ext = 'container_extension' in item ? item.container_extension : 'mp4';
-      const url = this.generateM3ULink(id, ext, type);
+      return this.generateM3ULink(id, ext, type);
+    });
+
+    let finalUrls = rawUrls;
+    if (resolveDirect) {
+      try {
+        finalUrls = await resolveDirectMediaUrlsBatch(rawUrls);
+      } catch (e) {
+        // fallback to standard
+      }
+    }
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      let url = finalUrls[i] || rawUrls[i];
+      if (url.includes('corsproxy.io/?')) {
+        url = decodeURIComponent(url.split('corsproxy.io/?')[1]);
+      }
       const icon = 'stream_icon' in item ? item.stream_icon : item.cover;
       m3u += `#EXTINF:-1 tvg-id="" tvg-name="${item.name}" tvg-logo="${icon}" group-title="${type.toUpperCase()}",${item.name}\r\n${url}\r\n`;
-    });
+    }
     return m3u;
   }
 
-  generateSeriesM3U(name: string, cover: string, episodes: XtreamEpisode[]): string {
+  async generateSeriesM3U(name: string, cover: string, episodes: XtreamEpisode[], resolveDirect: boolean = false): Promise<string> {
     let m3u = "#EXTM3U\r\n";
     episodes.sort((a, b) => {
       if (a.season !== b.season) return a.season - b.season;
       return a.episode_num - b.episode_num;
     });
 
-    episodes.forEach(ep => {
-      const url = this.generateM3ULink(ep.id, ep.container_extension, 'series');
+    const rawUrls = episodes.map(ep => this.generateM3ULink(ep.id, ep.container_extension, 'series'));
+
+    let finalUrls = rawUrls;
+    if (resolveDirect) {
+      try {
+        finalUrls = await resolveDirectMediaUrlsBatch(rawUrls);
+      } catch (e) {
+        // fallback
+      }
+    }
+
+    for (let i = 0; i < episodes.length; i++) {
+      const ep = episodes[i];
+      let url = finalUrls[i] || rawUrls[i];
+      if (url.includes('corsproxy.io/?')) {
+        url = decodeURIComponent(url.split('corsproxy.io/?')[1]);
+      }
       const seasonPrefix = ep.season < 10 ? `S0${ep.season}` : `S${ep.season}`;
       const episodePrefix = ep.episode_num < 10 ? `E0${ep.episode_num}` : `E${ep.episode_num}`;
       const epName = `${name} ${seasonPrefix}${episodePrefix}`;
       // Standard attributes for OTT Panels
       m3u += `#EXTINF:-1 tvg-id="" tvg-name="${epName}" tvg-logo="${cover}" group-title="${name}",${epName}\r\n${url}\r\n`;
-    });
+    }
     return m3u;
   }
 
-  async getBatchSeriesEpisodes(seriesList: XtreamSeries[]): Promise<string> {
+  async getBatchSeriesEpisodes(seriesList: XtreamSeries[], resolveDirect: boolean = false): Promise<string> {
     let combinedM3U = "#EXTM3U\r\n";
     
     // Process in smaller batches to avoid overloading
@@ -151,7 +183,8 @@ export class XtreamService {
           try {
             const info = await this.getSeriesInfo(s.series_id);
             const episodes = Object.values(info.episodes).flat();
-            return this.generateSeriesM3U(s.name, s.cover, episodes).replace("#EXTM3U\r\n", "");
+            const seriesM3u = await this.generateSeriesM3U(s.name, s.cover, episodes, resolveDirect);
+            return seriesM3u.replace("#EXTM3U\r\n", "");
           } catch (e) {
             console.error(`Failed to fetch episodes for ${s.name}`, e);
             return "";

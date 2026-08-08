@@ -55,13 +55,14 @@ import {
   Plus,
   FileText,
   ChevronLeft,
-  Type
+  Type,
+  Hash
 } from 'lucide-react';
 import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
 import { XtreamAuth, XtreamCategory, XtreamStream, XtreamSeries, XtreamSeriesInfo, XtreamEpisode, M3UEntry, M3UPlaylist } from './types';
 import { copyToClipboard, parseM3U } from './lib/m3uParser';
-import { fetchApiData } from './services/proxyEngine';
+import { fetchApiData, resolveDirectMediaUrl, resolveDirectMediaUrlsBatch } from './services/proxyEngine';
 import { MergerService, MergedSeriesItem } from './services/mergerService';
 import { PosterGenerator } from './services/posterGenerator';
 import { MasterSyncService, SyncReport } from './services/masterSyncService';
@@ -122,6 +123,9 @@ export default function App() {
   
   const [selectedSeriesForDetail, setSelectedSeriesForDetail] = useState<XtreamSeries | null>(null);
   const [sortBy, setSortBy] = useState<'top_added' | 'old_added' | 'alphabetical'>('top_added');
+
+  // Direct Source Extraction Option (Resolves 302 redirects to actual CDN source URLs)
+  const [resolveDirectSource, setResolveDirectSource] = useState(false);
 
   // M3U Data Mode State
   const [isM3UMode, setIsM3UMode] = useState(false);
@@ -650,10 +654,10 @@ export default function App() {
         });
       } else if (xtream) {
         if (currentView === 'series' && items.length > 0) {
-          addLog(`PREPARING_SERIES_METADATA [${items.length} SHOWS]...`);
-          m3u = await xtream.getBatchSeriesEpisodes(items as XtreamSeries[]);
+          addLog(`PREPARING_SERIES_METADATA [${items.length} SHOWS] ${resolveDirectSource ? '[RESOLVING DIRECT CDN SOURCES]' : ''}...`);
+          m3u = await xtream.getBatchSeriesEpisodes(items as XtreamSeries[], resolveDirectSource);
         } else {
-          m3u = xtream.generateCategoryM3U(items, 'movie');
+          m3u = await xtream.generateCategoryM3U(items, 'movie', resolveDirectSource);
         }
       }
       
@@ -859,6 +863,26 @@ export default function App() {
                         required
                       />
                     </div>
+
+                    {/* Direct Source Toggle Option */}
+                    <div className="p-3 bg-black/80 border border-[#00FF00]/30 rounded flex items-center justify-between gap-3 cursor-pointer hover:border-[#00FF00] transition-all" onClick={() => setResolveDirectSource(!resolveDirectSource)}>
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-[10px] font-black uppercase text-[#00FF00] flex items-center gap-1.5">
+                          <Zap className="w-3 h-3 text-[#00FF00]" />
+                          DIRECT SOURCE EXTRACTOR (302 RESOLVER)
+                        </span>
+                        <span className="text-[8px] opacity-50 uppercase">
+                          Auto-resolve 302 redirects to extract raw CDN storage links
+                        </span>
+                      </div>
+                      <input 
+                        type="checkbox"
+                        checked={resolveDirectSource}
+                        onChange={e => setResolveDirectSource(e.target.checked)}
+                        className="w-4 h-4 accent-[#00FF00] cursor-pointer"
+                        onClick={e => e.stopPropagation()}
+                      />
+                    </div>
                   </div>
 
                   <button 
@@ -920,6 +944,26 @@ export default function App() {
                         placeholder="XXXX-XXXX-XXXX-XXXX"
                         className="w-full bg-black/60 border border-yellow-500/20 p-3 text-xs outline-none focus:border-yellow-500 transition-all"
                         required
+                      />
+                    </div>
+
+                    {/* Direct Source Toggle Option */}
+                    <div className="p-3 bg-black/80 border border-[#00FF00]/30 rounded flex items-center justify-between gap-3 cursor-pointer hover:border-[#00FF00] transition-all" onClick={() => setResolveDirectSource(!resolveDirectSource)}>
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-[10px] font-black uppercase text-[#00FF00] flex items-center gap-1.5">
+                          <Zap className="w-3 h-3 text-[#00FF00]" />
+                          DIRECT SOURCE EXTRACTOR (302 RESOLVER)
+                        </span>
+                        <span className="text-[8px] opacity-50 uppercase">
+                          Auto-resolve 302 redirects to extract raw CDN storage links
+                        </span>
+                      </div>
+                      <input 
+                        type="checkbox"
+                        checked={resolveDirectSource}
+                        onChange={e => setResolveDirectSource(e.target.checked)}
+                        className="w-4 h-4 accent-[#00FF00] cursor-pointer"
+                        onClick={e => e.stopPropagation()}
                       />
                     </div>
 
@@ -1093,8 +1137,22 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4 lg:gap-6">
-          <div className="hidden lg:flex items-center gap-4 border-l border-[#00FF00]/10 pl-6">
+        <div className="flex items-center gap-3 lg:gap-6">
+          {/* Direct Source Quick Toggle */}
+          <button 
+            onClick={() => setResolveDirectSource(!resolveDirectSource)}
+            className={`text-[8px] lg:text-[10px] uppercase font-bold border px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 ${
+              resolveDirectSource 
+                ? 'border-[#00FF00] bg-[#00FF00]/20 text-[#00FF00] shadow-[0_0_10px_rgba(0,255,0,0.3)]' 
+                : 'border-yellow-500/40 text-yellow-500/80 hover:border-yellow-500 hover:text-yellow-500'
+            }`}
+            title="Toggle 302 Direct Source Link Resolver"
+          >
+            <Zap className={`w-3 h-3 ${resolveDirectSource ? 'text-[#00FF00] animate-pulse' : 'text-yellow-500'}`} />
+            <span>302 DIRECT SOURCE: {resolveDirectSource ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <div className="hidden lg:flex items-center gap-4 border-l border-[#00FF00]/10 pl-4">
             <Stat label="STATUS" val="CONNECTED" />
             <Stat label="CORE" val="STABLE" />
           </div>
@@ -1329,6 +1387,7 @@ export default function App() {
                                 iconRegistry={iconRegistry}
                                 setIconRegistry={setIconRegistry}
                                 isM3UMode={isM3UMode}
+                                resolveDirectSource={resolveDirectSource}
                               />
                             </React.Fragment>
                           ))}
@@ -1367,6 +1426,7 @@ export default function App() {
                                 onOpenSeries={(s) => setSelectedSeriesForDetail(s)}
                                 onCheckOnMaster={onCheckOnMaster}
                                 isM3UMode={isM3UMode}
+                                resolveDirectSource={resolveDirectSource}
                               />
                             </React.Fragment>
                           ))}
@@ -1506,6 +1566,7 @@ export default function App() {
                                     isSelectionMode={selectionMode}
                                     isSelected={selectedSeries.has((item as any).series_id || (item as any).stream_id)}
                                     onToggleSelection={() => toggleSelection(item as any)}
+                                    resolveDirectSource={resolveDirectSource}
                                   />
                                 </React.Fragment>
                               ))
@@ -1630,6 +1691,7 @@ export default function App() {
             xtream={xtream!} 
             onClose={() => setSelectedSeriesForDetail(null)} 
             addLog={addLog}
+            resolveDirectSource={resolveDirectSource}
           />
         )}
       </AnimatePresence>
@@ -1781,8 +1843,18 @@ const MatrixRain = () => {
 };
 
 const openM3UTextInTab = (m3uContent: string, title: string) => {
+  const contentStr = typeof m3uContent === 'string' ? m3uContent : String(m3uContent || '');
   // Downgrade https for extraction as requested
-  let processed = m3uContent.replace(/https:\/\//g, 'http://');
+  let processed = contentStr.replace(/https:\/\//g, 'http://');
+
+  // Strip any corsproxy.io prefix
+  processed = processed.replace(/https?:\/\/corsproxy\.io\/\?([^ \r\n\t"]+)/g, (match, encodedTarget) => {
+    try {
+      return decodeURIComponent(encodedTarget);
+    } catch (e) {
+      return match;
+    }
+  });
   
   // ONLY inject :80 if it's the specific admin domain and no port is specified
   processed = processed.replace(/(http:\/\/sjstorestar4k\.store)([^\/\s\r\n]*)?/g, (match, origin, path) => {
@@ -2343,7 +2415,7 @@ const BulkExporterModal = ({
   );
 };
 
-const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: XtreamSeries & { localEpisodes?: any[] }, xtream: XtreamService | null, onClose: () => void, addLog: (m: string) => void }) => {
+const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSource }: { series: XtreamSeries & { localEpisodes?: any[] }, xtream: XtreamService | null, onClose: () => void, addLog: (m: string) => void, resolveDirectSource?: boolean }) => {
   const [info, setInfo] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeSeason, setActiveSeason] = useState<string | null>(null);
@@ -2376,23 +2448,23 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
     fetchInfo();
   }, [series]);
 
-  const handleCopySeason = (season: string) => {
+  const handleCopySeason = async (season: string) => {
     if (!info || !xtream) return;
     const episodes = info.episodes[season];
-    const m3u = xtream.generateSeriesM3U(series.name, series.cover, episodes);
+    const m3u = await xtream.generateSeriesM3U(series.name, series.cover, episodes, resolveDirectSource);
     copyToClipboard(m3u);
-    addLog(`SEASON_${season}_LINK_COPIED: ${series.name.substring(0, 15)}...`);
+    addLog(`SEASON_${season}_LINK_COPIED: ${series.name.substring(0, 15)}... ${resolveDirectSource ? '[DIRECT CDN RESOLVED]' : ''}`);
   };
 
-  const handleDownloadSeason = (season: string) => {
+  const handleDownloadSeason = async (season: string) => {
     if (!info || !xtream) return;
     const episodes = info.episodes[season];
-    const m3u = xtream.generateSeriesM3U(series.name, series.cover, episodes);
+    const m3u = await xtream.generateSeriesM3U(series.name, series.cover, episodes, resolveDirectSource);
     const blob = new Blob([m3u], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${series.name}_Season_${season}.m3u`;
+    link.download = `${series.name}_Season_${season}${resolveDirectSource ? '_DIRECT' : ''}.m3u`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2400,7 +2472,7 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
     addLog(`SEASON_${season}_DOWNLOAD_STARTED: ${series.name.substring(0, 15)}...`);
   };
 
-  const copyEpisode = (ep: any) => {
+  const copyEpisode = async (ep: any, forceDirect: boolean = false) => {
     let link = "";
     if (ep.raw_url) {
       link = ep.raw_url;
@@ -2409,10 +2481,19 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
     }
     
     if (!link) return;
+
+    if (resolveDirectSource || forceDirect) {
+      addLog(`RESOLVING DIRECT CDN SOURCE FOR [${ep.title.substring(0, 15)}...]`);
+      try {
+        link = await resolveDirectMediaUrl(link);
+      } catch (e) {
+        // fallback
+      }
+    }
     
     const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${ep.title}" tvg-logo="${series.cover}" group-title="${series.name}",${ep.title}\r\n${link}\r\n`;
     copyToClipboard(m3u);
-    addLog(`EPISODE_LINK_COPIED: ${ep.title.substring(0, 20)}...`);
+    addLog(`EPISODE_LINK_COPIED: ${ep.title.substring(0, 20)}... ${forceDirect || resolveDirectSource ? '[DIRECT SOURCE]' : ''}`);
   };
 
   return (
@@ -2425,11 +2506,23 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
       <div className="w-full max-w-5xl h-full lg:h-auto lg:max-h-[85vh] bg-[#050505] border border-[#00FF00]/40 flex flex-col overflow-hidden shadow-[0_0_50px_rgba(0,255,0,0.1)]">
         {/* Header */}
         <div className="p-4 lg:p-6 border-b border-[#00FF00]/20 flex items-center justify-between">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <button onClick={onClose} className="p-2 hover:bg-[#00FF00]/10 text-[#00FF00]/60 hover:text-[#00FF00]">
               <ChevronRight className="w-6 h-6 rotate-180" />
             </button>
             <h2 className="text-sm lg:text-xl font-black uppercase tracking-widest glow-text line-clamp-1">{series.name}</h2>
+            <button 
+              onClick={() => { 
+                const sId = String(series.series_id || (series as any).id);
+                copyToClipboard(sId); 
+                addLog(`SERIES_ID_COPIED: ${sId}`); 
+              }}
+              className="px-2 py-0.5 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 text-[#00FF00] font-mono text-[10px] font-black rounded flex items-center gap-1 transition-all"
+              title="Click to copy Series ID"
+            >
+              <Hash className="w-3 h-3" />
+              <span>ID: {series.series_id || (series as any).id}</span>
+            </button>
           </div>
           <button onClick={onClose} className="text-[10px] font-black uppercase opacity-40 hover:opacity-100 px-3 py-1 border border-white/20 hover:border-red-500 hover:text-red-500 transition-all">
             Close_Link
@@ -2442,6 +2535,23 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
             <img src={series.cover} className="w-full aspect-[2/3] object-cover hacker-border shadow-lg" referrerPolicy="no-referrer" />
             
             <div className="space-y-4">
+              <div className="space-y-1">
+                <span className="text-[8px] uppercase opacity-40 font-black">SERIES ID</span>
+                <div className="flex items-center justify-between bg-black/60 p-2 border border-[#00FF00]/20">
+                  <span className="text-[11px] font-mono font-black text-[#00FF00]">#{series.series_id || (series as any).id}</span>
+                  <button 
+                    onClick={() => { 
+                      const sId = String(series.series_id || (series as any).id);
+                      copyToClipboard(sId); 
+                      addLog(`SERIES_ID_COPIED: ${sId}`); 
+                    }}
+                    className="px-2 py-1 text-[8px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 transition-all flex items-center gap-1"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                    <span>Copy_ID</span>
+                  </button>
+                </div>
+              </div>
               <div className="space-y-1">
                 <span className="text-[8px] uppercase opacity-40 font-black">GENRE</span>
                 <p className="text-[10px] font-bold uppercase">{series.genre || 'N/A'}</p>
@@ -2518,6 +2628,8 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
                             <div className="flex flex-col">
                               <span className="text-[10px] lg:text-xs font-bold uppercase tracking-wide group-hover:text-[#00FF00] transition-all">{ep.title}</span>
                               <div className="flex items-center gap-2">
+                                <span className="text-[8px] font-mono font-bold text-[#00FF00] uppercase">ID: {ep.id || ep.stream_id}</span>
+                                <span className="text-[8px] opacity-20">|</span>
                                 <span className="text-[8px] opacity-40 uppercase">EXT: {ep.container_extension}</span>
                                 {ep.info?.duration && (
                                   <>
@@ -2533,12 +2645,32 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog }: { series: Xtream
                           
                           <div className="flex items-center gap-2">
                              <button 
-                               onClick={() => copyEpisode(ep)}
-                               className="px-4 py-2 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/20 transition-all group/btn flex items-center gap-2"
-                               title="Copy Episode M3U"
+                               onClick={() => {
+                                 const epId = String(ep.id || ep.stream_id);
+                                 copyToClipboard(epId);
+                                 addLog(`EPISODE_ID_COPIED: ${epId}`);
+                               }}
+                               className="px-3 py-2 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/20 transition-all text-[8px] font-black uppercase flex items-center gap-1"
+                               title="Copy Episode ID"
                              >
-                               <Copy className="w-3 h-3" />
+                               <Hash className="w-3 h-3" />
+                               <span>Copy_ID</span>
+                             </button>
+                             <button 
+                               onClick={() => copyEpisode(ep, false)}
+                               className="px-3 py-2 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/20 transition-all group/btn flex items-center gap-1.5"
+                               title="Copy Standard M3U Link"
+                             >
+                               <Copy className="w-3 h-3 group-hover/btn:scale-110 transition-transform" />
                                <span className="text-[8px] font-black uppercase">Copy_M3U</span>
+                             </button>
+                             <button 
+                               onClick={() => copyEpisode(ep, true)}
+                               className="px-3 py-2 bg-yellow-500/10 hover:bg-yellow-500 hover:text-black text-yellow-500 border border-yellow-500/30 transition-all group/btn flex items-center gap-1.5"
+                               title="Resolve and Copy Direct Original CDN Source URL"
+                             >
+                               <Zap className="w-3 h-3 group-hover/btn:scale-110 transition-transform text-yellow-500 group-hover:text-black" />
+                               <span className="text-[8px] font-black uppercase">Direct_Source</span>
                              </button>
                           </div>
                         </div>
@@ -2798,7 +2930,8 @@ const ContentCard = ({
   isM3UMode,
   isSelectionMode,
   isSelected,
-  onToggleSelection
+  onToggleSelection,
+  resolveDirectSource
 }: { 
   item: XtreamStream | XtreamSeries, 
   type: 'movie' | 'series', 
@@ -2814,10 +2947,12 @@ const ContentCard = ({
   isM3UMode?: boolean,
   isSelectionMode?: boolean,
   isSelected?: boolean,
-  onToggleSelection?: () => void
+  onToggleSelection?: () => void,
+  resolveDirectSource?: boolean
 }): React.ReactElement => {
   const [copied, setCopied] = useState(false);
   const [copiedName, setCopiedName] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [showRangeSelector, setShowRangeSelector] = useState(false);
   const [availableEpisodes, setAvailableEpisodes] = useState<XtreamEpisode[]>([]);
@@ -2829,8 +2964,17 @@ const ContentCard = ({
   const movie = item as any;
   const initialIcon = movie.stream_icon || movie.movie_image || movie.icon || movie.cover || (type === 'series' ? (item as XtreamSeries).cover : '');
   const [icon, setIcon] = useState(initialIcon);
-  const id = 'stream_id' in item ? item.stream_id : item.series_id;
+  const id = ('stream_id' in item ? item.stream_id : ('series_id' in item ? item.series_id : (item as any).id)) || (item as any).stream_id || (item as any).series_id || 'N/A';
   const numId = Number(id);
+
+  const handleCopyId = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const idStr = String(id);
+    copyToClipboard(idStr);
+    setCopiedId(true);
+    addLog(`ID_COPIED: ${idStr} [${name.substring(0, 15)}...]`);
+    setTimeout(() => setCopiedId(false), 2000);
+  };
 
   // Sync with registry on mount
   useEffect(() => {
@@ -2979,7 +3123,7 @@ const ContentCard = ({
     if (m3u) openM3UTextInTab(m3u, name);
   };
 
-  const handleRangeExport = (mode: 'all' | 'range') => {
+  const handleRangeExport = async (mode: 'all' | 'range') => {
     let episodesToExport = availableEpisodes;
     if (mode === 'range') {
       episodesToExport = availableEpisodes.slice(startRange - 1, endRange);
@@ -2987,16 +3131,28 @@ const ContentCard = ({
     
     let m3uContent = "";
     if (isM3UMode) {
+      let rawUrls = episodesToExport.map(ep => (ep as any).raw_url || streamUrl);
+      let finalUrls = rawUrls;
+      if (resolveDirectSource) {
+        try {
+          finalUrls = await resolveDirectMediaUrlsBatch(rawUrls);
+        } catch (e) {
+          // fallback
+        }
+      }
       m3uContent = "#EXTM3U\r\n";
-      episodesToExport.forEach(ep => {
-        const url = (ep as any).raw_url || streamUrl;
+      episodesToExport.forEach((ep, idx) => {
+        let url = finalUrls[idx] || (ep as any).raw_url || streamUrl;
+        if (url.includes('corsproxy.io/?')) {
+          url = decodeURIComponent(url.split('corsproxy.io/?')[1]);
+        }
         const seasonPrefix = ep.season < 10 ? `S0${ep.season}` : `S${ep.season}`;
         const episodePrefix = ep.episode_num < 10 ? `E0${ep.episode_num}` : `E${ep.episode_num}`;
         const epName = `${name} ${seasonPrefix}${episodePrefix}`;
         m3uContent += `#EXTINF:-1 tvg-id="" tvg-name="${epName}" tvg-logo="${icon}" group-title="${name}",${epName}\r\n${url}\r\n`;
       });
     } else if (xtream) {
-      m3uContent = xtream.generateSeriesM3U(name, icon, episodesToExport);
+      m3uContent = await xtream.generateSeriesM3U(name, icon, episodesToExport, resolveDirectSource);
     }
     
     if (!m3uContent) return;
@@ -3021,7 +3177,7 @@ const ContentCard = ({
         if (!xtream) return;
         const info = await xtream.getSeriesInfo((item as XtreamSeries).series_id);
         const allEpisodes = Object.values(info.episodes).flat();
-        const m3u = xtream.generateSeriesM3U(name, icon, allEpisodes);
+        const m3u = await xtream.generateSeriesM3U(name, icon, allEpisodes, resolveDirectSource);
         copyToClipboard(m3u);
         setCopied(true);
         addLog(`DUMP_COMPLETE: ALL_EPISODES [${name}] COPIED.`);
@@ -3032,7 +3188,15 @@ const ContentCard = ({
         setTimeout(() => setCopied(false), 2000);
       }
     } else {
-      copyToClipboard(streamUrl);
+      let finalUrl = streamUrl;
+      if (resolveDirectSource && finalUrl) {
+        try {
+          finalUrl = await resolveDirectMediaUrl(finalUrl);
+        } catch (e) {
+          // fallback
+        }
+      }
+      copyToClipboard(finalUrl);
       setCopied(true);
       addLog(`PACKET_COPIED: ${name.substring(0, 15)}...`);
       setTimeout(() => setCopied(false), 2000);
@@ -3047,7 +3211,8 @@ const ContentCard = ({
         if (!xtream) return;
         const info = await xtream.getSeriesInfo((item as XtreamSeries).series_id);
         const allEpisodes = Object.values(info.episodes).flat();
-        const m3u = xtream.generateSeriesM3U(name, icon, allEpisodes).replace(/https:\/\//g, 'http://');
+        const m3uRaw = await xtream.generateSeriesM3U(name, icon, allEpisodes, resolveDirectSource);
+        const m3u = m3uRaw.replace(/https:\/\//g, 'http://');
         
         const blob = new Blob([m3u], { type: 'text/plain' });
         const url = URL.createObjectURL(blob);
@@ -3063,7 +3228,15 @@ const ContentCard = ({
         setExporting(false);
       }
     } else {
-      const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${name}" tvg-logo="${icon}" group-title="${categoryName}",${name}\r\n${streamUrl.replace(/https:\/\//g, 'http://')}\r\n`;
+      let finalStreamUrl = streamUrl;
+      if (resolveDirectSource && finalStreamUrl) {
+        try {
+          finalStreamUrl = await resolveDirectMediaUrl(finalStreamUrl);
+        } catch (e) {
+          // fallback
+        }
+      }
+      const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${name}" tvg-logo="${icon}" group-title="${categoryName}",${name}\r\n${finalStreamUrl.replace(/https:\/\//g, 'http://')}\r\n`;
       const blob = new Blob([m3u], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -3098,6 +3271,28 @@ const ContentCard = ({
         isSelected ? 'border-[#00FF00] scale-95 shadow-[0_0_20px_rgba(0,255,0,0.3)] bg-[#00FF00]/10' : 'bg-gray-900'
       }`}
     >
+      {/* Top Left ID Badge & Duration - Always Visible & Clickable to Copy */}
+      <div className="absolute top-2 left-2 z-30 flex flex-col items-start gap-1 pointer-events-auto">
+        <button
+          type="button"
+          onClick={handleCopyId}
+          title="Click to copy ID"
+          className={`px-2 py-0.5 text-[9px] font-mono font-black tracking-wider flex items-center gap-1 transition-all rounded shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${
+            copiedId 
+              ? 'bg-[#00FF00] text-black border border-[#00FF00]' 
+              : 'bg-black/90 hover:bg-[#00FF00] hover:text-black text-[#00FF00] border border-[#00FF00]/60'
+          }`}
+        >
+          <Hash className="w-2.5 h-2.5" />
+          <span>{copiedId ? 'COPIED!' : `ID: ${id}`}</span>
+        </button>
+        {duration && (
+          <span className="px-1.5 py-0.5 bg-black/85 text-white/90 border border-white/20 rounded text-[7.5px] font-mono font-bold uppercase shadow-sm">
+            {duration}
+          </span>
+        )}
+      </div>
+
       {isSelectionMode && (
         <div className="absolute top-2 right-2 z-50">
           <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all ${
@@ -3182,6 +3377,16 @@ const ContentCard = ({
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <button 
+              onClick={handleCopyId}
+              className="col-span-2 flex items-center justify-center gap-1.5 py-1.5 px-1 bg-[#00FF00]/25 hover:bg-[#00FF00] hover:text-black transition-all mb-0.5 border border-[#00FF00]/50 shadow-[0_0_10px_rgba(0,255,0,0.15)]"
+            >
+              <Hash className="w-2.5 h-2.5" />
+              <span className="text-[7.5px] font-black tracking-widest uppercase">
+                {copiedId ? 'ID_COPIED' : `COPY_ID (#${id})`}
+              </span>
+            </button>
+
             <button 
               onClick={handleCopyName}
               className="col-span-2 flex items-center justify-center gap-2 py-1.5 px-1 bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black transition-all mb-0.5 border border-[#00FF00]/30"

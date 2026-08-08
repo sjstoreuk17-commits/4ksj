@@ -19,6 +19,89 @@ function encodeTargetUrl(url: string): string {
 }
 
 /**
+ * Resolves 302/301 redirects to obtain the direct original CDN source URL.
+ */
+export async function resolveDirectMediaUrl(url: string): Promise<string> {
+  if (!url) return url;
+
+  // Strip any existing corsproxy wrapper
+  let cleanUrl = url;
+  if (cleanUrl.includes('corsproxy.io/?')) {
+    cleanUrl = decodeURIComponent(cleanUrl.split('corsproxy.io/?')[1]);
+  }
+
+  console.log('[PROXY] Resolving direct media source for:', cleanUrl);
+
+  // 1. Primary: Use our Express backend 302 resolver API route
+  try {
+    const res = await fetch(`/api/resolve-direct?url=${encodeURIComponent(cleanUrl)}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data.resolvedUrl && typeof data.resolvedUrl === 'string' && !data.resolvedUrl.includes('corsproxy.io')) {
+        console.log('[PROXY] Resolved direct URL via server API:', data.resolvedUrl);
+        return data.resolvedUrl;
+      }
+    }
+  } catch (e) {
+    console.warn('[PROXY] Server resolve-direct API failed, attempting client direct fetch...', e);
+  }
+
+  // 2. Client-side fetch fallback (if backend unavailable)
+  try {
+    const res = await fetch(cleanUrl, { method: 'HEAD', redirect: 'follow' });
+    if (res.url && res.url !== cleanUrl && !res.url.includes('corsproxy.io')) {
+      console.log('[PROXY] Resolved direct URL via client response.url:', res.url);
+      return res.url;
+    }
+  } catch (e) {
+    // Ignore direct HEAD errors
+  }
+
+  // Always return the clean raw URL, never wrap in corsproxy
+  return cleanUrl;
+}
+
+/**
+ * Resolves batch of 302/301 redirects to obtain direct original CDN source URLs.
+ */
+export async function resolveDirectMediaUrlsBatch(urls: string[]): Promise<string[]> {
+  if (!urls || urls.length === 0) return [];
+
+  const cleanUrls = urls.map(u => {
+    if (u && u.includes('corsproxy.io/?')) {
+      return decodeURIComponent(u.split('corsproxy.io/?')[1]);
+    }
+    return u;
+  });
+
+  try {
+    const res = await fetch('/api/resolve-direct-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls: cleanUrls })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.resolvedUrls) && data.resolvedUrls.length === cleanUrls.length) {
+        return data.resolvedUrls.map((r: string, idx: number) => {
+          if (!r || typeof r !== 'string' || r.includes('corsproxy.io')) return cleanUrls[idx];
+          return r;
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('[PROXY] Batch server resolve failed, falling back to serial resolve:', e);
+  }
+
+  // Fallback to serial resolve
+  const results: string[] = [];
+  for (const u of cleanUrls) {
+    results.push(await resolveDirectMediaUrl(u));
+  }
+  return results;
+}
+
+/**
  * Fetch with fallback mechanism
  */
 export async function fetchApiData(url: string, useCache: boolean = true): Promise<any> {

@@ -64,6 +64,120 @@ app.get('/api/proxy', async (req, res) => {
   }
 });
 
+// Helper to inspect 302/301 redirects and return direct original CDN media URL
+async function resolve302Url(rawUrl: string): Promise<string> {
+  if (!rawUrl) return rawUrl;
+  let cleanUrl = rawUrl;
+  if (cleanUrl.includes('corsproxy.io/?')) {
+    cleanUrl = decodeURIComponent(cleanUrl.split('corsproxy.io/?')[1]);
+  }
+
+  try {
+    new URL(cleanUrl);
+  } catch {
+    return rawUrl;
+  }
+
+  const customHeaders = {
+    'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
+    'Accept': '*/*'
+  };
+
+  try {
+    // 1. Try HEAD with redirect: manual
+    let res = await fetch(cleanUrl, {
+      method: 'HEAD',
+      redirect: 'manual',
+      headers: customHeaders,
+      signal: AbortSignal.timeout(8000)
+    });
+
+    let loc = res.headers.get('location');
+    if (loc) {
+      const resolved = new URL(loc, cleanUrl).toString();
+      console.log(`[302_RESOLVER] HEAD Location header: ${resolved}`);
+      return resolved;
+    }
+
+    // 2. Try GET with redirect: manual and Range header
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      res = await fetch(cleanUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { ...customHeaders, 'Range': 'bytes=0-10' },
+        signal: controller.signal
+      });
+      clearTimeout(timeout);
+
+      loc = res.headers.get('location');
+      if (loc) {
+        const resolved = new URL(loc, cleanUrl).toString();
+        console.log(`[302_RESOLVER] GET Location header: ${resolved}`);
+        return resolved;
+      }
+    } catch (e) {
+      clearTimeout(timeout);
+    }
+
+    // 3. Try GET with redirect: follow and quick abort
+    const controllerFollow = new AbortController();
+    const timeoutFollow = setTimeout(() => controllerFollow.abort(), 8000);
+    try {
+      res = await fetch(cleanUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { ...customHeaders, 'Range': 'bytes=0-10' },
+        signal: controllerFollow.signal
+      });
+      clearTimeout(timeoutFollow);
+
+      if (res.url && res.url !== cleanUrl && !res.url.includes('corsproxy.io')) {
+        console.log(`[302_RESOLVER] Followed redirect to: ${res.url}`);
+        return res.url;
+      }
+    } catch (e) {
+      clearTimeout(timeoutFollow);
+    }
+
+    return cleanUrl;
+  } catch (err: any) {
+    console.warn(`[302_RESOLVER_WARN] Failed for ${cleanUrl}: ${err.message}`);
+    return cleanUrl;
+  }
+}
+
+// Single URL 302 Direct Source Resolver Route
+app.get('/api/resolve-direct', async (req, res) => {
+  const targetUrl = req.query.url as string;
+  if (!targetUrl) {
+    return res.status(400).json({ error: 'Missing url parameter' });
+  }
+  const resolved = await resolve302Url(targetUrl);
+  res.json({ resolvedUrl: resolved, originalUrl: targetUrl });
+});
+
+// Batch 302 Direct Source Resolver Route
+app.post('/api/resolve-direct-batch', async (req, res) => {
+  const { urls } = req.body;
+  if (!Array.isArray(urls)) {
+    return res.status(400).json({ error: 'urls must be an array' });
+  }
+
+  console.log(`[RESOLVE_BATCH] Resolving 302 redirects for ${urls.length} URLs...`);
+
+  const results: string[] = [];
+  const chunkSize = 5;
+  for (let i = 0; i < urls.length; i += chunkSize) {
+    const chunk = urls.slice(i, i + chunkSize);
+    const chunkResults = await Promise.all(chunk.map(u => resolve302Url(u)));
+    results.push(...chunkResults);
+  }
+
+  res.json({ resolvedUrls: results });
+});
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
