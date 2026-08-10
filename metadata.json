@@ -2,5 +2,7 @@
   "name": "CORTEX // NEURAL_EXTRACTOR",
   "description": "High-velocity data extraction platform specializing in Xtream Codes penetration, media archiving, and secure M3U synchronization with a neural-hacker interface.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

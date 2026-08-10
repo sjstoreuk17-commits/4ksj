@@ -1215,11 +1215,16 @@ export default function App() {
                 <button
                   key={cat.category_id}
                   onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
-                  className={`w-full text-left text-[10px] p-2 hover:bg-[#00FF00]/5 transition-all truncate uppercase ${
+                  className={`w-full text-left text-[10px] p-2 hover:bg-[#00FF00]/5 transition-all truncate uppercase flex items-center justify-between gap-1.5 group ${
                     selectedCategory === cat.category_id ? 'bg-[#00FF00] text-black font-bold' : 'opacity-60'
                   }`}
                 >
-                  &gt; {cat.category_name}
+                  <span className="truncate">&gt; {cat.category_name}</span>
+                  <span className={`text-[8px] font-mono px-1 py-0.2 rounded border flex-shrink-0 ${
+                    selectedCategory === cat.category_id ? 'border-black text-black bg-black/10' : 'border-[#00FF00]/30 text-[#00FF00] bg-black/60'
+                  }`}>
+                    ID:{cat.category_id}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1254,11 +1259,14 @@ export default function App() {
                     <button
                       key={cat.category_id}
                       onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
-                      className={`w-full text-left text-[11px] p-3 border transition-all truncate uppercase ${
+                      className={`w-full text-left text-[11px] p-3 border transition-all truncate uppercase flex items-center justify-between gap-2 ${
                         selectedCategory === cat.category_id ? 'border-[#00FF00] bg-[#00FF00]/10 text-[#00FF00] font-bold' : 'border-[#00FF00]/10 opacity-60'
                       }`}
                     >
-                      {cat.category_name}
+                      <span className="truncate">{cat.category_name}</span>
+                      <span className="text-[9px] font-mono px-2 py-0.5 bg-black/80 text-[#00FF00] border border-[#00FF00]/50 rounded flex-shrink-0">
+                        ID: {cat.category_id}
+                      </span>
                     </button>
                  ))}
                </div>
@@ -1464,15 +1472,24 @@ export default function App() {
                                     setCategorySelection({ id: cat.category_id, name: cat.category_name });
                                     setCategorySearchQuery(''); // Reset search when category selection is initiated
                                   }}
-                                className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all"
-                              >
-                                {cat.category_id === 'recently_added' ? (
-                                  <Zap className="w-8 h-8 mb-3 text-yellow-500 group-hover:scale-125 transition-transform" />
-                                ) : (
-                                  <Layers className="w-8 h-8 mb-3 opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all text-[#00FF00]" />
-                                )}
-                                <span className="text-[10px] font-black uppercase tracking-tight line-clamp-2">{cat.category_name}</span>
-                              </button>
+                                  className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all relative overflow-hidden pt-8 pb-5"
+                                >
+                                  {/* Category ID Badge on Top */}
+                                  <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
+                                    <span className="px-1.5 py-0.5 text-[8px] font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded shadow-sm flex items-center gap-0.5">
+                                      <Hash className="w-2 h-2 text-[#00FF00]" />
+                                      <span>ID: {cat.category_id}</span>
+                                    </span>
+                                  </div>
+
+                                  {cat.category_id === 'recently_added' ? (
+                                    <Zap className="w-8 h-8 mb-3 text-yellow-500 group-hover:scale-125 transition-transform" />
+                                  ) : (
+                                    <Layers className="w-8 h-8 mb-3 opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all text-[#00FF00]" />
+                                  )}
+                                  <span className="text-[10px] font-black uppercase tracking-tight line-clamp-2 text-white group-hover:text-[#00FF00] transition-colors">{cat.category_name}</span>
+                                  <span className="mt-1 text-[8px] font-mono font-bold text-[#00FF00]/70">#ID_{cat.category_id}</span>
+                                </button>
                             ))}
                           </div>
                         </div>
@@ -1488,9 +1505,15 @@ export default function App() {
                               </button>
                               <div className="h-6 w-[1px] bg-[#00FF00]/10 mx-2" />
                               <Database className="w-5 h-5 lg:w-6 lg:h-6" />
-                              <h3 className="text-lg lg:text-2xl font-black uppercase italic tracking-tight glow-text">
-                                {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).find(c => c.category_id === selectedCategory)?.category_name}
-                              </h3>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-lg lg:text-2xl font-black uppercase italic tracking-tight glow-text">
+                                  {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).find(c => c.category_id === selectedCategory)?.category_name}
+                                </h3>
+                                <span className="px-2 py-0.5 text-xs font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded flex items-center gap-1 shadow-sm">
+                                  <Hash className="w-3 h-3 text-[#00FF00]" />
+                                  <span>CATEGORY ID: {selectedCategory}</span>
+                                </span>
+                              </div>
                             </div>
                                <div className="flex flex-wrap items-center gap-2 lg:gap-4">
                                {(currentView === 'series' || currentView === 'movies') && selectedCategory && (
@@ -1645,7 +1668,24 @@ export default function App() {
             >
               <div className="text-center space-y-2">
                 <div className="text-[10px] uppercase opacity-40 font-black tracking-[0.3em] overflow-hidden truncate px-4">{categorySelection.name}</div>
-                <h3 className="text-sm font-black uppercase text-[#00FF00]">Choose Action</h3>
+                <div className="flex items-center justify-center gap-2">
+                  <span className="px-2.5 py-1 text-[11px] font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded shadow-md flex items-center gap-1">
+                    <Hash className="w-3 h-3 text-[#00FF00]" />
+                    <span>CATEGORY ID: {categorySelection.id}</span>
+                  </span>
+                  <button
+                    onClick={() => {
+                      copyToClipboard(String(categorySelection.id));
+                      addLog(`CATEGORY_ID_COPIED: ${categorySelection.id}`);
+                    }}
+                    className="px-2 py-1 bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black text-[#00FF00] border border-[#00FF00]/40 rounded transition-all text-[9px] font-black flex items-center gap-1"
+                    title="Copy Category ID"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>COPY_ID</span>
+                  </button>
+                </div>
+                <h3 className="text-sm font-black uppercase text-[#00FF00] pt-1">Choose Action</h3>
               </div>
 
               <div className="grid gap-3">
@@ -3456,8 +3496,9 @@ const ContentCard = ({
       
       {/* Corner Badges */}
       <div className="absolute top-2 left-2 z-20 flex flex-col gap-1 items-start group-hover:opacity-0 transition-opacity duration-300">
-         <div className="text-[6px] px-1 py-0.5 border border-white/20 text-white/60 font-black uppercase bg-black/80 max-w-[80px] truncate shadow-sm">
-           {categoryName}
+         <div className="text-[6px] px-1 py-0.5 border border-white/20 text-white/80 font-black uppercase bg-black/80 max-w-[110px] truncate shadow-sm flex items-center gap-0.5">
+           <span className="truncate">{categoryName}</span>
+           {item.category_id && <span className="text-[#00FF00] font-mono font-bold flex-shrink-0">(ID: {item.category_id})</span>}
          </div>
          {duration && (
            <div className="text-[6px] px-1 py-0.5 border border-[#00FF00]/40 text-[#00FF00] font-bold uppercase bg-black/95 flex items-center gap-1 shadow-[0_0_5px_rgba(0,255,0,0.2)]">
