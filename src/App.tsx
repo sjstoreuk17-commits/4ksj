@@ -56,7 +56,8 @@ import {
   FileText,
   ChevronLeft,
   Type,
-  Hash
+  Hash,
+  Folder
 } from 'lucide-react';
 import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
@@ -121,7 +122,7 @@ export default function App() {
   const [showMobileCats, setShowMobileCats] = useState(false);
   const [isDataLoaded, setIsDataLoaded] = useState(false);
   
-  const [selectedSeriesForDetail, setSelectedSeriesForDetail] = useState<XtreamSeries | null>(null);
+  const [selectedItemForDetail, setSelectedItemForDetail] = useState<{ item: XtreamStream | XtreamSeries, type: 'movie' | 'series' } | null>(null);
   const [sortBy, setSortBy] = useState<'top_added' | 'old_added' | 'alphabetical'>('top_added');
 
   // Direct Source Extraction Option (Resolves 302 redirects to actual CDN source URLs)
@@ -1394,6 +1395,7 @@ export default function App() {
                                 setEpisodeRegistry={setEpisodeRegistry}
                                 iconRegistry={iconRegistry}
                                 setIconRegistry={setIconRegistry}
+                                onOpenDetail={(item, type) => setSelectedItemForDetail({ item, type })}
                                 isM3UMode={isM3UMode}
                                 resolveDirectSource={resolveDirectSource}
                               />
@@ -1431,7 +1433,8 @@ export default function App() {
                                 setEpisodeRegistry={setEpisodeRegistry}
                                 iconRegistry={iconRegistry}
                                 setIconRegistry={setIconRegistry}
-                                onOpenSeries={(s) => setSelectedSeriesForDetail(s)}
+                                onOpenSeries={(s) => setSelectedItemForDetail({ item: s, type: 'series' })}
+                                onOpenDetail={(item, type) => setSelectedItemForDetail({ item, type })}
                                 onCheckOnMaster={onCheckOnMaster}
                                 isM3UMode={isM3UMode}
                                 resolveDirectSource={resolveDirectSource}
@@ -1583,7 +1586,8 @@ export default function App() {
                                     setEpisodeRegistry={setEpisodeRegistry}
                                     iconRegistry={iconRegistry}
                                     setIconRegistry={setIconRegistry}
-                                    onOpenSeries={(s) => setSelectedSeriesForDetail(s)}
+                                    onOpenSeries={(s) => setSelectedItemForDetail({ item: s, type: 'series' })}
+                                    onOpenDetail={(item, type) => setSelectedItemForDetail({ item, type })}
                                     onCheckOnMaster={onCheckOnMaster}
                                     isM3UMode={isM3UMode}
                                     isSelectionMode={selectionMode}
@@ -1725,13 +1729,21 @@ export default function App() {
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {selectedSeriesForDetail && (
-          <SeriesDetailModal 
-            series={selectedSeriesForDetail} 
+        {selectedItemForDetail && (
+          <MediaDetailModal 
+            item={selectedItemForDetail.item} 
+            type={selectedItemForDetail.type} 
             xtream={xtream!} 
-            onClose={() => setSelectedSeriesForDetail(null)} 
+            categories={selectedItemForDetail.type === 'series' ? seriesCats : vodCats}
+            onClose={() => setSelectedItemForDetail(null)} 
             addLog={addLog}
             resolveDirectSource={resolveDirectSource}
+            onCheckOnMaster={onCheckOnMaster}
+            onSelectCategory={(catId) => {
+              setSelectedItemForDetail(null);
+              setCurrentView(selectedItemForDetail.type === 'series' ? 'series' : 'movies');
+              setSelectedCategory(catId);
+            }}
           />
         )}
       </AnimatePresence>
@@ -2455,61 +2467,251 @@ const BulkExporterModal = ({
   );
 };
 
-const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSource }: { series: XtreamSeries & { localEpisodes?: any[] }, xtream: XtreamService | null, onClose: () => void, addLog: (m: string) => void, resolveDirectSource?: boolean }) => {
-  const [info, setInfo] = useState<any | null>(null);
+const MediaDetailModal = ({ 
+  item, 
+  type, 
+  xtream, 
+  categories, 
+  onClose, 
+  addLog, 
+  resolveDirectSource, 
+  onCheckOnMaster,
+  onSelectCategory 
+}: { 
+  item: XtreamStream | XtreamSeries, 
+  type: 'movie' | 'series', 
+  xtream: XtreamService | null, 
+  categories: XtreamCategory[], 
+  onClose: () => void, 
+  addLog: (m: string) => void, 
+  resolveDirectSource?: boolean,
+  onCheckOnMaster?: (s: XtreamSeries) => void,
+  onSelectCategory?: (catId: string) => void
+}) => {
+  const [seriesInfo, setSeriesInfo] = useState<any | null>(null);
+  const [vodInfo, setVodInfo] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeSeason, setActiveSeason] = useState<string | null>(null);
+  
+  // Range exporter state for series
+  const [showRangeExporter, setShowRangeExporter] = useState(false);
+  const [allEpisodes, setAllEpisodes] = useState<any[]>([]);
+  const [startRange, setStartRange] = useState(1);
+  const [endRange, setEndRange] = useState(1);
+
+  // Copied feedback states
+  const [copiedCatId, setCopiedCatId] = useState(false);
+  const [copiedItemId, setCopiedItemId] = useState(false);
+  const [copiedTitle, setCopiedTitle] = useState(false);
+  const [copiedPoster, setCopiedPoster] = useState(false);
+  const [copiedM3u, setCopiedM3u] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  // Extract Item Basics
+  const id = ('stream_id' in item ? item.stream_id : ('series_id' in item ? item.series_id : (item as any).id)) || (item as any).stream_id || (item as any).series_id || 'N/A';
+  const name = item.name;
+  const cover = (item as any).stream_icon || (item as any).movie_image || (item as any).icon || (item as any).cover || (type === 'series' ? (item as XtreamSeries).cover : '');
+  const extension = 'container_extension' in item ? item.container_extension : 'mp4';
+
+  // Find Category Information
+  const itemCategory = categories.find(c => String(c.category_id) === String(item.category_id));
+  const categoryName = itemCategory?.category_name || (item as any).category_name || 'UNKNOWN CATEGORY';
+  const categoryId = item.category_id || itemCategory?.category_id || 'N/A';
+
+  // Generate Stream / M3U Link
+  const streamUrl = xtream ? xtream.generateM3ULink(id, extension, type) : '';
 
   useEffect(() => {
-    const fetchInfo = async () => {
-      if (series.localEpisodes) {
-        setInfo({
-          info: { ...series },
-          episodes: { "1": series.localEpisodes }
-        });
-        setActiveSeason("1");
-        setLoading(false);
-        return;
-      }
-      
-      if (!xtream) return;
-      
-      try {
-        const data = await xtream.getSeriesInfo(series.series_id);
-        setInfo(data);
-        const seasons = Object.keys(data.episodes);
-        if (seasons.length > 0) setActiveSeason(seasons[0]);
-      } catch (err) {
-        addLog('ERR: FETCH_SERIES_INFO_FAILED');
-      } finally {
-        setLoading(false);
+    const fetchData = async () => {
+      setLoading(true);
+      if (type === 'series') {
+        const series = item as XtreamSeries & { localEpisodes?: any[] };
+        if (series.localEpisodes) {
+          setSeriesInfo({
+            info: { ...series },
+            episodes: { "1": series.localEpisodes }
+          });
+          setActiveSeason("1");
+          setAllEpisodes(series.localEpisodes);
+          setEndRange(series.localEpisodes.length);
+          setLoading(false);
+          return;
+        }
+        
+        if (!xtream) { setLoading(false); return; }
+        
+        try {
+          const data = await xtream.getSeriesInfo(Number(id));
+          setSeriesInfo(data);
+          const seasons = Object.keys(data.episodes);
+          if (seasons.length > 0) setActiveSeason(seasons[0]);
+          
+          const epList = Object.values(data.episodes).flat() as any[];
+          epList.sort((a, b) => {
+            if (a.season !== b.season) return a.season - b.season;
+            return a.episode_num - b.episode_num;
+          });
+          setAllEpisodes(epList);
+          setEndRange(epList.length);
+        } catch (err) {
+          addLog('ERR: FETCH_SERIES_INFO_FAILED');
+        } finally {
+          setLoading(false);
+        }
+      } else {
+        // Movie type
+        if (!xtream) { setLoading(false); return; }
+        try {
+          const data = await xtream.getVodInfo(Number(id));
+          setVodInfo(data);
+        } catch (err) {
+          // fallback
+        } finally {
+          setLoading(false);
+        }
       }
     };
-    fetchInfo();
-  }, [series]);
+    fetchData();
+  }, [item, type, id, xtream]);
+
+  // Copy Handlers
+  const handleCopyCatId = () => {
+    copyToClipboard(String(categoryId));
+    setCopiedCatId(true);
+    addLog(`CATEGORY_ID_COPIED: ${categoryId} [${categoryName}]`);
+    setTimeout(() => setCopiedCatId(false), 2000);
+  };
+
+  const handleCopyItemId = () => {
+    copyToClipboard(String(id));
+    setCopiedItemId(true);
+    addLog(`ITEM_ID_COPIED: ${id} [${name.substring(0, 15)}...]`);
+    setTimeout(() => setCopiedItemId(false), 2000);
+  };
+
+  const handleCopyTitle = () => {
+    copyToClipboard(name);
+    setCopiedTitle(true);
+    addLog(`TITLE_COPIED: ${name}`);
+    setTimeout(() => setCopiedTitle(false), 2000);
+  };
+
+  const handleCopyPoster = () => {
+    if (cover) {
+      copyToClipboard(cover);
+      setCopiedPoster(true);
+      addLog(`POSTER_URL_COPIED: ${name.substring(0, 15)}...`);
+      setTimeout(() => setCopiedPoster(false), 2000);
+    }
+  };
+
+  const handleCopyM3U = async () => {
+    setExporting(true);
+    try {
+      if (type === 'series' && xtream && seriesInfo) {
+        const epList = Object.values(seriesInfo.episodes).flat();
+        const m3u = await xtream.generateSeriesM3U(name, cover, epList, resolveDirectSource);
+        copyToClipboard(m3u);
+        setCopiedM3u(true);
+        addLog(`ALL_EPISODES_M3U_COPIED: [${name}]`);
+      } else {
+        let finalUrl = streamUrl;
+        if (resolveDirectSource && finalUrl) {
+          try {
+            finalUrl = await resolveDirectMediaUrl(finalUrl);
+          } catch (e) {}
+        }
+        const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${name}" tvg-logo="${cover}" group-title="${categoryName}",${name}\r\n${finalUrl}\r\n`;
+        copyToClipboard(m3u);
+        setCopiedM3u(true);
+        addLog(`M3U_LINK_COPIED: [${name}]`);
+      }
+    } finally {
+      setExporting(false);
+      setTimeout(() => setCopiedM3u(false), 2000);
+    }
+  };
+
+  const handleCopyDirectSource = async () => {
+    if (!streamUrl) return;
+    setExporting(true);
+    addLog(`RESOLVING DIRECT CDN SOURCE FOR [${name.substring(0, 15)}...]`);
+    try {
+      const directUrl = await resolveDirectMediaUrl(streamUrl);
+      copyToClipboard(directUrl);
+      addLog(`DIRECT_CDN_SOURCE_COPIED: [${name}]`);
+    } catch (e) {
+      addLog(`ERR: DIRECT_CDN_RESOLUTION_FAILED`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDownloadM3U = async () => {
+    setExporting(true);
+    try {
+      let m3uContent = "";
+      if (type === 'series' && xtream && seriesInfo) {
+        const epList = Object.values(seriesInfo.episodes).flat();
+        m3uContent = await xtream.generateSeriesM3U(name, cover, epList, resolveDirectSource);
+      } else {
+        let finalUrl = streamUrl;
+        if (resolveDirectSource && finalUrl) {
+          try { finalUrl = await resolveDirectMediaUrl(finalUrl); } catch (e) {}
+        }
+        m3uContent = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${name}" tvg-logo="${cover}" group-title="${categoryName}",${name}\r\n${finalUrl.replace(/https:\/\//g, 'http://')}\r\n`;
+      }
+      
+      const blob = new Blob([m3uContent], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${name.replace(/[^\w\s]/gi, '').replace(/\s+/g, '_')}.m3u`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addLog(`M3U_DOWNLOAD_INITIATED: [${name}]`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleViewInTab = async () => {
+    let m3u = "";
+    if (type === 'series' && xtream && seriesInfo) {
+      const epList = Object.values(seriesInfo.episodes).flat();
+      m3u = await xtream.generateSeriesM3U(name, cover, epList, resolveDirectSource);
+    } else {
+      let finalUrl = streamUrl;
+      if (resolveDirectSource && finalUrl) {
+        try { finalUrl = await resolveDirectMediaUrl(finalUrl); } catch (e) {}
+      }
+      m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${name}" tvg-logo="${cover}" group-title="${categoryName}",${name}\r\n${finalUrl}\r\n`;
+    }
+    if (m3u) openM3UTextInTab(m3u, name);
+  };
 
   const handleCopySeason = async (season: string) => {
-    if (!info || !xtream) return;
-    const episodes = info.episodes[season];
-    const m3u = await xtream.generateSeriesM3U(series.name, series.cover, episodes, resolveDirectSource);
+    if (!seriesInfo || !xtream) return;
+    const episodes = seriesInfo.episodes[season];
+    const m3u = await xtream.generateSeriesM3U(name, cover, episodes, resolveDirectSource);
     copyToClipboard(m3u);
-    addLog(`SEASON_${season}_LINK_COPIED: ${series.name.substring(0, 15)}... ${resolveDirectSource ? '[DIRECT CDN RESOLVED]' : ''}`);
+    addLog(`SEASON_${season}_LINK_COPIED: ${name.substring(0, 15)}...`);
   };
 
   const handleDownloadSeason = async (season: string) => {
-    if (!info || !xtream) return;
-    const episodes = info.episodes[season];
-    const m3u = await xtream.generateSeriesM3U(series.name, series.cover, episodes, resolveDirectSource);
+    if (!seriesInfo || !xtream) return;
+    const episodes = seriesInfo.episodes[season];
+    const m3u = await xtream.generateSeriesM3U(name, cover, episodes, resolveDirectSource);
     const blob = new Blob([m3u], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${series.name}_Season_${season}${resolveDirectSource ? '_DIRECT' : ''}.m3u`;
+    link.download = `${name}_Season_${season}${resolveDirectSource ? '_DIRECT' : ''}.m3u`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    addLog(`SEASON_${season}_DOWNLOAD_STARTED: ${series.name.substring(0, 15)}...`);
+    addLog(`SEASON_${season}_DOWNLOAD_STARTED: ${name.substring(0, 15)}...`);
   };
 
   const copyEpisode = async (ep: any, forceDirect: boolean = false) => {
@@ -2519,205 +2721,484 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
     } else if (xtream) {
       link = xtream.generateM3ULink(ep.id, ep.container_extension, 'series');
     }
-    
     if (!link) return;
 
     if (resolveDirectSource || forceDirect) {
       addLog(`RESOLVING DIRECT CDN SOURCE FOR [${ep.title.substring(0, 15)}...]`);
       try {
         link = await resolveDirectMediaUrl(link);
-      } catch (e) {
-        // fallback
-      }
+      } catch (e) {}
     }
     
-    const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${ep.title}" tvg-logo="${series.cover}" group-title="${series.name}",${ep.title}\r\n${link}\r\n`;
+    const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${ep.title}" tvg-logo="${cover}" group-title="${name}",${ep.title}\r\n${link}\r\n`;
     copyToClipboard(m3u);
     addLog(`EPISODE_LINK_COPIED: ${ep.title.substring(0, 20)}... ${forceDirect || resolveDirectSource ? '[DIRECT SOURCE]' : ''}`);
   };
+
+  const handleRangeExport = async (mode: 'all' | 'range') => {
+    let episodesToExport = allEpisodes;
+    if (mode === 'range') {
+      episodesToExport = allEpisodes.slice(startRange - 1, endRange);
+    }
+    
+    let m3uContent = "";
+    if (xtream) {
+      m3uContent = await xtream.generateSeriesM3U(name, cover, episodesToExport, resolveDirectSource);
+    }
+    
+    if (!m3uContent) return;
+    
+    addLog(`RANGE_DUMP_COMPLETE: ${mode === 'all' ? 'ALL' : 'RANGE'} EXPORTED [${episodesToExport.length} EPs]`);
+    openM3UTextInTab(m3uContent, `${name} (${mode === 'all' ? 'ALL' : `EP ${startRange}-${endRange}`})`);
+  };
+
+  // Movie specific info extractions
+  const movieDuration = vodInfo?.info?.duration || (item as any).duration || (item as any).runtime || null;
+  const plotText = seriesInfo?.info?.plot || vodInfo?.info?.plot || (item as any).plot || (item as any).description || 'NO PLOT DESCRIPTION AVAILABLE';
+  const ratingVal = seriesInfo?.info?.rating || vodInfo?.info?.rating || (item as any).rating || 'N/A';
+  const genreVal = seriesInfo?.info?.genre || vodInfo?.info?.genre || (item as any).genre || 'N/A';
+  const releaseDate = seriesInfo?.info?.releasedate || vodInfo?.info?.release_date || (item as any).release_date || (item as any).added || null;
 
   return (
     <motion.div 
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 lg:p-12 bg-black/90 backdrop-blur-xl"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 lg:p-8 bg-black/90 backdrop-blur-xl"
     >
-      <div className="w-full max-w-5xl h-full lg:h-auto lg:max-h-[85vh] bg-[#050505] border border-[#00FF00]/40 flex flex-col overflow-hidden shadow-[0_0_50px_rgba(0,255,0,0.1)]">
-        {/* Header */}
-        <div className="p-4 lg:p-6 border-b border-[#00FF00]/20 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button onClick={onClose} className="p-2 hover:bg-[#00FF00]/10 text-[#00FF00]/60 hover:text-[#00FF00]">
-              <ChevronRight className="w-6 h-6 rotate-180" />
+      <div className="w-full max-w-6xl h-full lg:h-auto lg:max-h-[92vh] bg-[#050505] border border-[#00FF00]/40 flex flex-col overflow-hidden shadow-[0_0_60px_rgba(0,255,0,0.15)] rounded-lg">
+        {/* Top Navigation / Header */}
+        <div className="p-3 sm:p-5 border-b border-[#00FF00]/20 flex items-center justify-between bg-black/80 gap-3">
+          <div className="flex items-center gap-3 overflow-hidden">
+            <button onClick={onClose} className="p-1.5 hover:bg-[#00FF00]/10 text-[#00FF00]/60 hover:text-[#00FF00] rounded transition-all flex-shrink-0">
+              <ChevronLeft className="w-6 h-6" />
             </button>
-            <h2 className="text-sm lg:text-xl font-black uppercase tracking-widest glow-text line-clamp-1">{series.name}</h2>
-            <button 
-              onClick={() => { 
-                const sId = String(series.series_id || (series as any).id);
-                copyToClipboard(sId); 
-                addLog(`SERIES_ID_COPIED: ${sId}`); 
-              }}
-              className="px-2 py-0.5 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 text-[#00FF00] font-mono text-[10px] font-black rounded flex items-center gap-1 transition-all"
-              title="Click to copy Series ID"
-            >
-              <Hash className="w-3 h-3" />
-              <span>ID: {series.series_id || (series as any).id}</span>
-            </button>
-          </div>
-          <button onClick={onClose} className="text-[10px] font-black uppercase opacity-40 hover:opacity-100 px-3 py-1 border border-white/20 hover:border-red-500 hover:text-red-500 transition-all">
-            Close_Link
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-hidden flex flex-col lg:flex-row">
-          {/* Cover & Info Sidebar */}
-          <div className="w-full lg:w-72 p-6 border-r border-[#00FF00]/10 flex flex-col gap-4 overflow-y-auto hidden lg:flex">
-            <img src={series.cover} className="w-full aspect-[2/3] object-cover hacker-border shadow-lg" referrerPolicy="no-referrer" />
-            
-            <div className="space-y-4">
-              <div className="space-y-1">
-                <span className="text-[8px] uppercase opacity-40 font-black">SERIES ID</span>
-                <div className="flex items-center justify-between bg-black/60 p-2 border border-[#00FF00]/20">
-                  <span className="text-[11px] font-mono font-black text-[#00FF00]">#{series.series_id || (series as any).id}</span>
-                  <button 
-                    onClick={() => { 
-                      const sId = String(series.series_id || (series as any).id);
-                      copyToClipboard(sId); 
-                      addLog(`SERIES_ID_COPIED: ${sId}`); 
-                    }}
-                    className="px-2 py-1 text-[8px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 transition-all flex items-center gap-1"
-                  >
-                    <Copy className="w-2.5 h-2.5" />
-                    <span>Copy_ID</span>
-                  </button>
-                </div>
+            <div className="flex flex-col overflow-hidden">
+              <div className="flex items-center gap-2 overflow-hidden">
+                <span className="px-2 py-0.5 text-[8px] font-black uppercase tracking-widest bg-[#00FF00]/20 text-[#00FF00] border border-[#00FF00]/40 rounded flex-shrink-0">
+                  {type === 'series' ? 'WEB SERIES' : 'MOVIE'}
+                </span>
+                <h2 className="text-xs sm:text-lg font-black uppercase tracking-widest glow-text line-clamp-1">{name}</h2>
               </div>
-              <div className="space-y-1">
-                <span className="text-[8px] uppercase opacity-40 font-black">GENRE</span>
-                <p className="text-[10px] font-bold uppercase">{series.genre || 'N/A'}</p>
-              </div>
-              <div className="space-y-1">
-                <span className="text-[8px] uppercase opacity-40 font-black">RATING</span>
-                <p className="text-[10px] font-bold text-yellow-500">{series.rating || 'N/A'}</p>
-              </div>
-              <div className="space-y-2">
-                <span className="text-[8px] uppercase opacity-40 font-black">STORY_PATH</span>
-                <p className="text-[10px] opacity-70 leading-relaxed text-justify h-32 overflow-y-auto custom-scrollbar pr-2">{series.plot}</p>
-              </div>
-              <button 
-                onClick={() => { copyToClipboard(series.cover); addLog(`POSTER_URL_COPIED: ${series.name.substring(0, 15)}...`); }}
-                className="w-full flex items-center justify-center gap-2 p-2 border border-[#00FF00]/20 hover:border-[#00FF00] hover:bg-[#00FF00]/5 transition-all"
-              >
-                <ImageIcon className="w-3 h-3" />
-                <span className="text-[8px] font-black uppercase tracking-tighter">Copy_Poster_URL</span>
-              </button>
             </div>
           </div>
 
-          {/* Episode Browser */}
-          <div className="flex-1 flex flex-col overflow-hidden">
-            {loading ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-4">
-                <Loader2 className="w-12 h-12 animate-spin text-[#00FF00]" />
-                <span className="text-[10px] uppercase animate-pulse">DECRYPTING_EPISODES...</span>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button 
+              onClick={handleCopyItemId} 
+              className="px-2.5 py-1 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 text-[#00FF00] font-mono text-[10px] font-black rounded flex items-center gap-1 transition-all"
+              title="Copy Item ID"
+            >
+              <Hash className="w-3 h-3" />
+              <span>{copiedItemId ? 'COPIED!' : `ID: ${id}`}</span>
+            </button>
+
+            <button onClick={onClose} className="text-[10px] font-black uppercase opacity-60 hover:opacity-100 px-3 py-1.5 border border-white/20 hover:border-red-500 hover:text-red-500 rounded transition-all flex items-center gap-1">
+              <X className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">CLOSE</span>
+            </button>
+          </div>
+        </div>
+
+        {/* PROMINENT CATEGORY HEADER BANNER */}
+        <div className="px-4 py-2.5 bg-[#00FF00]/10 border-b border-[#00FF00]/30 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Folder className="w-4 h-4 text-[#00FF00]" />
+            <span className="text-[10px] sm:text-xs font-black uppercase text-white/70">CATEGORY:</span>
+            <span className="text-[11px] sm:text-sm font-black uppercase text-[#00FF00] tracking-wider">{categoryName}</span>
+            <span className="px-2 py-0.5 text-[9px] font-mono font-black text-black bg-[#00FF00] rounded shadow-sm flex items-center gap-1">
+              <Hash className="w-2.5 h-2.5" />
+              <span>CATEGORY ID: {categoryId}</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleCopyCatId}
+              className="px-2.5 py-1 text-[9px] font-black uppercase bg-black hover:bg-[#00FF00] text-[#00FF00] hover:text-black border border-[#00FF00]/50 rounded transition-all flex items-center gap-1"
+            >
+              <Copy className="w-3 h-3" />
+              <span>{copiedCatId ? 'COPIED!' : 'COPY CAT ID'}</span>
+            </button>
+
+            {onSelectCategory && categoryId !== 'N/A' && (
+              <button
+                onClick={() => {
+                  onSelectCategory(String(categoryId));
+                  addLog(`FILTERING_CATEGORY: ${categoryName} [ID: ${categoryId}]`);
+                }}
+                className="px-2.5 py-1 text-[9px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] text-[#00FF00] hover:text-black border border-[#00FF00]/50 rounded transition-all flex items-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>FILTER THIS CATEGORY</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Content Body */}
+        <div className="flex-1 overflow-y-auto lg:overflow-hidden flex flex-col lg:flex-row">
+          {/* Left Panel: Cover, Category Box, Item Metadata */}
+          <div className="w-full lg:w-80 p-4 sm:p-6 border-b lg:border-b-0 lg:border-r border-[#00FF00]/20 flex flex-col gap-4 overflow-y-auto custom-scrollbar bg-black/40">
+            {cover ? (
+              <img src={cover} alt={name} className="w-full aspect-[2/3] object-cover hacker-border shadow-lg rounded" referrerPolicy="no-referrer" />
+            ) : (
+              <div className="w-full aspect-[2/3] bg-gray-900 border border-[#00FF00]/20 rounded flex flex-col items-center justify-center text-white/30 gap-2">
+                <Database className="w-12 h-12" />
+                <span className="text-[10px] font-mono">NO_POSTER</span>
               </div>
-            ) : info && (
-               <>
-                 {/* Season Selector */}
-                 <div className="flex gap-4 p-4 overflow-x-auto custom-scrollbar border-b border-[#00FF00]/10 bg-black/40">
-                    {Object.keys(info.episodes).map(s => (
-                       <div key={s} className="flex flex-col gap-2 min-w-fit">
-                          <button 
-                            onClick={() => setActiveSeason(s)}
-                            className={`px-6 py-2 text-[10px] font-black uppercase border transition-all whitespace-nowrap ${activeSeason === s ? 'bg-[#00FF00] text-black border-[#00FF00]' : 'border-white/10 hover:border-[#00FF00]/40'}`}
-                          >
-                            Season {s}
-                          </button>
-                          <div className="flex gap-1">
-                             <button 
-                               onClick={(e) => { e.stopPropagation(); handleCopySeason(s); }}
-                               className="flex-1 py-1 px-2 bg-[#00FF00]/5 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/10 transition-all flex items-center justify-center gap-1"
-                               title="Copy Season M3U"
-                             >
-                               <Copy className="w-2.5 h-2.5" />
-                               <span className="text-[7px] font-black uppercase">COPY</span>
-                             </button>
-                             <button 
-                               onClick={(e) => { e.stopPropagation(); handleDownloadSeason(s); }}
-                               className="flex-1 py-1 px-2 bg-[#00FF00]/5 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/10 transition-all flex items-center justify-center gap-1"
-                               title="Download Season M3U"
-                             >
-                               <Download className="w-2.5 h-2.5" />
-                               <span className="text-[7px] font-black uppercase">DLOAD</span>
-                             </button>
+            )}
+
+            {/* Category Box */}
+            <div className="p-3 bg-black/80 border border-[#00FF00]/30 rounded space-y-2">
+              <span className="text-[8px] uppercase font-black text-[#00FF00]/70 block tracking-widest flex items-center gap-1">
+                <Folder className="w-3 h-3 text-[#00FF00]" />
+                ASSIGNED CATEGORY
+              </span>
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex flex-col">
+                  <span className="text-[11px] font-black uppercase text-white line-clamp-1">{categoryName}</span>
+                  <span className="text-[9px] font-mono text-[#00FF00]">ID: {categoryId}</span>
+                </div>
+                <button
+                  onClick={handleCopyCatId}
+                  className="px-2 py-1 text-[8px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 rounded transition-all"
+                >
+                  {copiedCatId ? 'COPIED' : 'COPY_CAT_ID'}
+                </button>
+              </div>
+            </div>
+
+            {/* Item ID Box */}
+            <div className="p-3 bg-black/80 border border-[#00FF00]/20 rounded space-y-1.5">
+              <span className="text-[8px] uppercase font-black text-white/50 block tracking-widest">{type === 'series' ? 'SERIES ID' : 'STREAM ID'}</span>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono font-black text-[#00FF00]">#{id}</span>
+                <button 
+                  onClick={handleCopyItemId}
+                  className="px-2 py-1 text-[8px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 rounded transition-all flex items-center gap-1"
+                >
+                  <Copy className="w-2.5 h-2.5" />
+                  <span>{copiedItemId ? 'COPIED' : 'COPY_ID'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Title Box */}
+            <div className="p-3 bg-black/80 border border-[#00FF00]/20 rounded space-y-1.5">
+              <span className="text-[8px] uppercase font-black text-white/50 block tracking-widest">TITLE NAME</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase text-white line-clamp-2">{name}</span>
+                <button 
+                  onClick={handleCopyTitle}
+                  className="px-2 py-1 text-[8px] font-black uppercase bg-[#00FF00]/20 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 rounded transition-all flex-shrink-0 flex items-center gap-1"
+                >
+                  <Type className="w-2.5 h-2.5" />
+                  <span>{copiedTitle ? 'COPIED' : 'COPY'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Poster URL Box */}
+            <button 
+              onClick={handleCopyPoster}
+              className="w-full p-2.5 bg-black/60 border border-[#00FF00]/20 hover:border-[#00FF00] hover:bg-[#00FF00]/10 rounded transition-all flex items-center justify-center gap-2"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-[#00FF00]" />
+              <span className="text-[9px] font-black uppercase text-[#00FF00]">
+                {copiedPoster ? 'POSTER URL COPIED!' : 'COPY POSTER URL'}
+              </span>
+            </button>
+
+            {/* Master Check Button */}
+            {type === 'series' && onCheckOnMaster && (
+              <button 
+                onClick={() => onCheckOnMaster(item as XtreamSeries)}
+                className="w-full p-2.5 bg-blue-500/10 hover:bg-blue-500 hover:text-white border border-blue-500/30 rounded transition-all flex items-center justify-center gap-2 text-blue-400 font-black text-[9px] uppercase"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>CHECK ON MASTER ACCOUNT</span>
+              </button>
+            )}
+
+            {/* Extra Metadata */}
+            <div className="space-y-2 text-[10px] border-t border-[#00FF00]/10 pt-3">
+              <div className="flex justify-between">
+                <span className="text-white/40 uppercase font-bold">GENRE:</span>
+                <span className="font-bold text-white uppercase">{genreVal}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-white/40 uppercase font-bold">RATING:</span>
+                <span className="font-bold text-yellow-500">{ratingVal}</span>
+              </div>
+              {movieDuration && (
+                <div className="flex justify-between">
+                  <span className="text-white/40 uppercase font-bold">RUNTIME:</span>
+                  <span className="font-mono text-[#00FF00]">{movieDuration}</span>
+                </div>
+              )}
+              {releaseDate && (
+                <div className="flex justify-between">
+                  <span className="text-white/40 uppercase font-bold">RELEASE:</span>
+                  <span className="font-mono text-white/80">{releaseDate}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Plot / Story */}
+            <div className="space-y-1 border-t border-[#00FF00]/10 pt-3">
+              <span className="text-[8px] uppercase text-white/40 font-black block">STORY / PLOT</span>
+              <p className="text-[10px] opacity-70 leading-relaxed max-h-32 overflow-y-auto custom-scrollbar pr-1 text-justify">{plotText}</p>
+            </div>
+          </div>
+
+          {/* Right Panel: Primary Actions & Content/Episodes */}
+          <div className="flex-1 flex flex-col overflow-hidden p-4 sm:p-6 gap-4">
+            {/* Action Bar (Top of Right Panel) */}
+            <div className="bg-black/80 border border-[#00FF00]/30 p-3 rounded space-y-2 shadow-inner">
+              <span className="text-[8px] font-black uppercase text-[#00FF00] tracking-widest block">ALL MEDIA OPTIONS & EXPORTS</span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  onClick={handleCopyM3U}
+                  disabled={exporting}
+                  className="py-2 px-3 bg-[#00FF00]/15 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 text-[#00FF00] rounded font-black text-[9px] uppercase flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                >
+                  {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedM3u ? 'COPIED!' : 'COPY M3U LINK'}</span>
+                </button>
+
+                <button
+                  onClick={handleCopyDirectSource}
+                  disabled={exporting}
+                  className="py-2 px-3 bg-yellow-500/15 hover:bg-yellow-500 hover:text-black border border-yellow-500/40 text-yellow-500 rounded font-black text-[9px] uppercase flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                  title="Resolve CDN and copy direct source URL"
+                >
+                  {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+                  <span>DIRECT CDN SOURCE</span>
+                </button>
+
+                <button
+                  onClick={handleDownloadM3U}
+                  disabled={exporting}
+                  className="py-2 px-3 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/30 text-white rounded font-black text-[9px] uppercase flex items-center justify-center gap-1.5 transition-all disabled:opacity-50"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>DUMP M3U FILE</span>
+                </button>
+
+                <button
+                  onClick={handleViewInTab}
+                  className="py-2 px-3 bg-blue-500/15 hover:bg-blue-500 hover:text-white border border-blue-500/40 text-blue-400 rounded font-black text-[9px] uppercase flex items-center justify-center gap-1.5 transition-all"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>VIEW IN NEW TAB</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Content Display: Web Series vs Movie */}
+            {type === 'series' ? (
+              <div className="flex-1 flex flex-col overflow-hidden bg-black/60 border border-[#00FF00]/20 rounded">
+                {loading ? (
+                  <div className="flex-1 flex flex-col items-center justify-center gap-3 p-8">
+                    <Loader2 className="w-10 h-10 animate-spin text-[#00FF00]" />
+                    <span className="text-[10px] uppercase font-mono tracking-widest text-[#00FF00]">DECRYPTING EPISODE STRUCTURE...</span>
+                  </div>
+                ) : seriesInfo ? (
+                  <>
+                    {/* Season Tabs & Range Exporter Header */}
+                    <div className="p-3 border-b border-[#00FF00]/20 bg-black/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      {/* Season Selector */}
+                      <div className="flex gap-2 overflow-x-auto custom-scrollbar py-1">
+                        {Object.keys(seriesInfo.episodes).map(s => (
+                          <div key={s} className="flex items-center gap-1 bg-black/80 border border-[#00FF00]/20 p-1 rounded">
+                            <button 
+                              onClick={() => setActiveSeason(s)}
+                              className={`px-3 py-1 text-[9px] font-black uppercase rounded transition-all whitespace-nowrap ${activeSeason === s ? 'bg-[#00FF00] text-black' : 'text-white/70 hover:text-white'}`}
+                            >
+                              Season {s}
+                            </button>
+                            <button 
+                              onClick={() => handleCopySeason(s)}
+                              className="p-1 hover:bg-[#00FF00] hover:text-black text-[#00FF00] rounded transition-all"
+                              title="Copy Season M3U"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                            <button 
+                              onClick={() => handleDownloadSeason(s)}
+                              className="p-1 hover:bg-[#00FF00] hover:text-black text-[#00FF00] rounded transition-all"
+                              title="Download Season M3U"
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
                           </div>
-                       </div>
-                    ))}
-                 </div>
-                 
-                 {/* Episode List */}
-                 <div className="flex-1 overflow-y-auto p-4 lg:p-6 custom-scrollbar">
-                    <div className="space-y-3">
-                      {activeSeason && info.episodes[activeSeason].map(ep => (
+                        ))}
+                      </div>
+
+                      {/* Toggle Range Exporter */}
+                      <button
+                        onClick={() => setShowRangeExporter(!showRangeExporter)}
+                        className={`px-3 py-1.5 border rounded text-[9px] font-black uppercase flex items-center gap-1.5 transition-all flex-shrink-0 ${
+                          showRangeExporter ? 'bg-[#00FF00] text-black border-[#00FF00]' : 'border-[#00FF00]/40 text-[#00FF00] hover:bg-[#00FF00]/10'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3" />
+                        <span>RANGE EXPORTER</span>
+                      </button>
+                    </div>
+
+                    {/* Range Exporter Box */}
+                    {showRangeExporter && (
+                      <div className="p-3 bg-[#00FF00]/10 border-b border-[#00FF00]/30 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-black uppercase text-[#00FF00]">CUSTOM EPISODE RANGE EXPORT ({allEpisodes.length} TOTAL)</span>
+                          <span className="text-[9px] font-mono opacity-60">S01E{startRange} TO S01E{endRange}</span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-1">
+                            <span className="text-[8px] uppercase font-bold text-white/60">START:</span>
+                            <input 
+                              type="number" 
+                              min={1} 
+                              max={allEpisodes.length}
+                              value={startRange}
+                              onChange={(e) => setStartRange(Math.max(1, Number(e.target.value)))}
+                              className="w-16 bg-black border border-[#00FF00]/40 text-[#00FF00] text-xs p-1 rounded font-mono outline-none text-center"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span className="text-[8px] uppercase font-bold text-white/60">END:</span>
+                            <input 
+                              type="number" 
+                              min={1} 
+                              max={allEpisodes.length}
+                              value={endRange}
+                              onChange={(e) => setEndRange(Math.min(allEpisodes.length, Number(e.target.value)))}
+                              className="w-16 bg-black border border-[#00FF00]/40 text-[#00FF00] text-xs p-1 rounded font-mono outline-none text-center"
+                            />
+                          </div>
+                          <button
+                            onClick={() => handleRangeExport('range')}
+                            className="px-3 py-1 bg-[#00FF00] text-black font-black text-[9px] uppercase rounded hover:bg-[#00FF00]/80 transition-all"
+                          >
+                            EXPORT RANGE ({startRange}-{endRange})
+                          </button>
+                          <button
+                            onClick={() => handleRangeExport('all')}
+                            className="px-3 py-1 bg-black text-[#00FF00] border border-[#00FF00]/50 font-black text-[9px] uppercase rounded hover:bg-[#00FF00] hover:text-black transition-all"
+                          >
+                            EXPORT ALL ({allEpisodes.length})
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Episode List */}
+                    <div className="flex-1 overflow-y-auto p-3 sm:p-4 custom-scrollbar space-y-2">
+                      {activeSeason && seriesInfo.episodes[activeSeason]?.map((ep: any) => (
                         <div 
-                          key={ep.id}
-                          className="flex items-center justify-between p-3 lg:p-4 bg-[#00FF00]/5 border border-[#00FF00]/10 hover:border-[#00FF00]/40 group transition-all"
+                          key={ep.id || ep.stream_id}
+                          className="p-3 bg-black/60 border border-[#00FF00]/15 hover:border-[#00FF00]/50 rounded flex flex-col sm:flex-row sm:items-center justify-between gap-2 group transition-all"
                         >
-                          <div className="flex items-center gap-4">
-                            <span className="text-xs font-black opacity-20 group-hover:opacity-100 transition-all">#{ep.episode_num}</span>
+                          <div className="flex items-center gap-3">
+                            <span className="w-8 text-xs font-black font-mono text-[#00FF00]/60 group-hover:text-[#00FF00]">
+                              #{ep.episode_num}
+                            </span>
                             <div className="flex flex-col">
-                              <span className="text-[10px] lg:text-xs font-bold uppercase tracking-wide group-hover:text-[#00FF00] transition-all">{ep.title}</span>
-                              <div className="flex items-center gap-2">
-                                <span className="text-[8px] font-mono font-bold text-[#00FF00] uppercase">ID: {ep.id || ep.stream_id}</span>
-                                <span className="text-[8px] opacity-20">|</span>
-                                <span className="text-[8px] opacity-40 uppercase">EXT: {ep.container_extension}</span>
-                                {ep.info?.duration && (
-                                  <>
-                                    <span className="text-[8px] opacity-20">|</span>
-                                    <span className="text-[8px] opacity-40 uppercase flex items-center gap-1">
-                                      <Clock className="w-2 h-2" /> {ep.info.duration}
-                                    </span>
-                                  </>
-                                )}
+                              <span className="text-[11px] font-bold uppercase text-white group-hover:text-[#00FF00] transition-colors">
+                                {ep.title}
+                              </span>
+                              <div className="flex items-center gap-2 text-[8px] font-mono text-white/50">
+                                <span className="text-[#00FF00]">EP_ID: {ep.id || ep.stream_id}</span>
+                                <span>| EXT: {ep.container_extension || 'mp4'}</span>
+                                {ep.info?.duration && <span>| ⏱️ {ep.info.duration}</span>}
                               </div>
                             </div>
                           </div>
-                          
-                          <div className="flex items-center gap-2">
-                             <button 
-                               onClick={() => {
-                                 const epId = String(ep.id || ep.stream_id);
-                                 copyToClipboard(epId);
-                                 addLog(`EPISODE_ID_COPIED: ${epId}`);
-                               }}
-                               className="px-3 py-2 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/20 transition-all text-[8px] font-black uppercase flex items-center gap-1"
-                               title="Copy Episode ID"
-                             >
-                               <Hash className="w-3 h-3" />
-                               <span>Copy_ID</span>
-                             </button>
-                             <button 
-                               onClick={() => copyEpisode(ep, false)}
-                               className="px-3 py-2 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/20 transition-all group/btn flex items-center gap-1.5"
-                               title="Copy Standard M3U Link"
-                             >
-                               <Copy className="w-3 h-3 group-hover/btn:scale-110 transition-transform" />
-                               <span className="text-[8px] font-black uppercase">Copy_M3U</span>
-                             </button>
-                             <button 
-                               onClick={() => copyEpisode(ep, true)}
-                               className="px-3 py-2 bg-yellow-500/10 hover:bg-yellow-500 hover:text-black text-yellow-500 border border-yellow-500/30 transition-all group/btn flex items-center gap-1.5"
-                               title="Resolve and Copy Direct Original CDN Source URL"
-                             >
-                               <Zap className="w-3 h-3 group-hover/btn:scale-110 transition-transform text-yellow-500 group-hover:text-black" />
-                               <span className="text-[8px] font-black uppercase">Direct_Source</span>
-                             </button>
+
+                          <div className="flex items-center gap-1.5 self-end sm:self-center">
+                            <button
+                              onClick={() => {
+                                const epId = String(ep.id || ep.stream_id);
+                                copyToClipboard(epId);
+                                addLog(`EPISODE_ID_COPIED: ${epId}`);
+                              }}
+                              className="px-2 py-1 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/30 rounded text-[8px] font-black uppercase flex items-center gap-1 transition-all"
+                              title="Copy Episode ID"
+                            >
+                              <Hash className="w-2.5 h-2.5" />
+                              <span>COPY ID</span>
+                            </button>
+
+                            <button
+                              onClick={() => copyEpisode(ep, false)}
+                              className="px-2.5 py-1 bg-[#00FF00]/15 hover:bg-[#00FF00] hover:text-black border border-[#00FF00]/40 rounded text-[8px] font-black uppercase flex items-center gap-1 transition-all"
+                              title="Copy Episode M3U"
+                            >
+                              <Copy className="w-2.5 h-2.5" />
+                              <span>COPY M3U</span>
+                            </button>
+
+                            <button
+                              onClick={() => copyEpisode(ep, true)}
+                              className="px-2.5 py-1 bg-yellow-500/15 hover:bg-yellow-500 hover:text-black text-yellow-500 border border-yellow-500/40 rounded text-[8px] font-black uppercase flex items-center gap-1 transition-all"
+                              title="Resolve Direct CDN Source"
+                            >
+                              <Zap className="w-2.5 h-2.5" />
+                              <span>DIRECT SOURCE</span>
+                            </button>
                           </div>
                         </div>
                       ))}
                     </div>
-                 </div>
-               </>
+                  </>
+                ) : (
+                  <div className="flex-1 flex items-center justify-center p-8 text-white/40 text-[10px] uppercase font-mono">
+                    NO_EPISODE_DATA_AVAILABLE
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Movie Details Display */
+              <div className="flex-1 bg-black/60 border border-[#00FF00]/20 rounded p-4 sm:p-6 flex flex-col gap-4 overflow-y-auto custom-scrollbar">
+                <div className="p-4 bg-black/80 border border-[#00FF00]/30 rounded space-y-3">
+                  <h3 className="text-xs font-black uppercase text-[#00FF00] tracking-widest flex items-center gap-2">
+                    <Film className="w-4 h-4" />
+                    <span>MOVIE DATA PACKET SPECIFICATIONS</span>
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-[10px] font-mono">
+                    <div className="bg-black p-2 border border-[#00FF00]/15 rounded">
+                      <span className="text-white/40 block text-[8px] uppercase">CONTAINER EXTENSION</span>
+                      <span className="text-[#00FF00] font-bold uppercase">{extension}</span>
+                    </div>
+                    <div className="bg-black p-2 border border-[#00FF00]/15 rounded">
+                      <span className="text-white/40 block text-[8px] uppercase">STREAM ID</span>
+                      <span className="text-[#00FF00] font-bold">#{id}</span>
+                    </div>
+                    <div className="bg-black p-2 border border-[#00FF00]/15 rounded">
+                      <span className="text-white/40 block text-[8px] uppercase">CATEGORY ID</span>
+                      <span className="text-[#00FF00] font-bold">#{categoryId}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 bg-black/80 border border-[#00FF00]/20 rounded space-y-2">
+                  <span className="text-[8px] font-black uppercase text-white/50 block tracking-widest">STREAM LINK URL</span>
+                  <div className="p-2.5 bg-black border border-[#00FF00]/30 rounded flex items-center justify-between gap-2 overflow-hidden">
+                    <span className="text-[10px] font-mono text-[#00FF00] truncate">{streamUrl || 'N/A'}</span>
+                    <button
+                      onClick={() => {
+                        copyToClipboard(streamUrl);
+                        addLog(`STREAM_URL_COPIED: ${name.substring(0, 15)}...`);
+                      }}
+                      className="px-2.5 py-1 bg-[#00FF00] text-black font-black text-[9px] uppercase rounded hover:bg-[#00FF00]/80 transition-all flex-shrink-0"
+                    >
+                      COPY URL
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </div>
