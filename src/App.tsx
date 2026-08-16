@@ -2566,7 +2566,7 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 lg:p-12 bg-black/90 backdrop-blur-xl"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-4 lg:p-12 bg-black/90 backdrop-blur-xl"
     >
       <div className="w-full max-w-5xl h-full lg:h-auto lg:max-h-[85vh] bg-[#050505] border border-[#00FF00]/40 flex flex-col overflow-hidden shadow-[0_0_50px_rgba(0,255,0,0.1)]">
         {/* Header */}
@@ -2752,7 +2752,7 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
 };
 
 const SyncProcessingModal = ({ step, details, name }: { step: string; details: string; name: string }) => (
-  <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+  <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md">
     <motion.div 
       initial={{ scale: 0.9, opacity: 0 }}
       animate={{ scale: 1, opacity: 1 }}
@@ -2823,11 +2823,11 @@ const SyncResultsModal = ({ report, onClose, seriesName, addLog }: { report: Syn
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90 backdrop-blur-xl">
+    <div className="fixed inset-0 z-[250] flex items-center justify-center p-3 sm:p-6 bg-black/95 backdrop-blur-2xl">
       <motion.div 
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
-        className="w-full max-w-2xl bg-[#090909] border border-[#00FF00]/30 shadow-[0_0_50px_rgba(0,255,0,0.2)] flex flex-col max-h-[90vh]"
+        className="w-full max-w-2xl bg-[#090909] border border-[#00FF00]/50 shadow-[0_0_60px_rgba(0,255,0,0.3)] flex flex-col max-h-[90vh] rounded-lg overflow-hidden"
       >
         <div className="p-6 border-b border-[#00FF00]/20 flex items-center justify-between bg-black/40">
           <div>
