@@ -18,7 +18,7 @@ export interface SyncReport {
 }
 
 const MASTER_AUTH = {
-    url: 'https://4ksj.store',
+    url: 'https://4kott.online',
     username: 'webplayer44',
     password: '62246624'
 };

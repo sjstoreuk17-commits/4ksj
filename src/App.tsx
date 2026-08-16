@@ -345,7 +345,7 @@ export default function App() {
         { msg: 'MOUNTING_MASTER_FILESYSTEM', delay: 1000, weight: 15 },
       ]);
 
-      const masterAuth = { url: "https://4ksj.store", username: "webplayer44", password: "62246624" };
+      const masterAuth = { url: "https://4kott.online", username: "webplayer44", password: "62246624" };
       setAuth(masterAuth);
       await handleLogin(masterAuth);
     } catch (err: any) {
@@ -565,7 +565,7 @@ export default function App() {
       const info = await xtreamSvc.getSeriesInfo(series.series_id);
       const allEpisodes = Object.values(info.episodes).flat() as XtreamEpisode[];
       
-      setSyncProgress(p => ({ ...p, step: 'MASTER_HANDSHAKE', details: 'Connecting to Master server [4ksj.store]...' }));
+      setSyncProgress(p => ({ ...p, step: 'MASTER_HANDSHAKE', details: 'Connecting to Master server [4kott.online]...' }));
       const syncService = new MasterSyncService();
       
       setSyncProgress(p => ({ ...p, step: 'CROSS_COMPARISON', details: `Analyzing ${allEpisodes.length} packets against master library...` }));
