@@ -4,8 +4,9 @@
  */
 
 import { M3UEntry, M3UPlaylist } from '../types';
+import { normalizeImageUrl } from './imageUtils';
 
-export function parseM3U(content: string): M3UPlaylist {
+export function parseM3U(content: string, baseServerUrl?: string): M3UPlaylist {
   const lines = content.split('\n');
   const entries: M3UEntry[] = [];
   const categories = new Set<string>();
@@ -24,7 +25,7 @@ export function parseM3U(content: string): M3UPlaylist {
       const groupMatch = extinf.match(/group-title="([^"]*)"/);
 
       const name = nameMatch ? nameMatch[1].trim() : 'Unknown';
-      const logo = logoMatch ? logoMatch[1] : undefined;
+      const logo = logoMatch ? normalizeImageUrl(logoMatch[1], baseServerUrl) : undefined;
       const group = groupMatch ? groupMatch[1] : 'Uncategorized';
 
       categories.add(group);

@@ -178,6 +178,72 @@ app.post('/api/resolve-direct-batch', async (req, res) => {
   res.json({ resolvedUrls: results });
 });
 
+// Image Proxy Route to safely proxy and cache external IPTV posters
+app.get('/api/image-proxy', async (req, res) => {
+  const targetUrl = req.query.url as string;
+  if (!targetUrl) {
+    return res.status(400).send('Missing url parameter');
+  }
+
+  // Clean target URL: upgrade to https and strip custom ports if present
+  let cleanUrl = targetUrl;
+  try {
+    const parsed = new URL(cleanUrl.startsWith('http') ? cleanUrl : `https://${cleanUrl}`);
+    parsed.protocol = 'https:';
+    parsed.port = '';
+    cleanUrl = parsed.toString();
+  } catch (e) {
+    cleanUrl = targetUrl.replace(/^http:\/\//i, 'https://').replace(/^(https?:\/\/[^\/:]+)(?::\d+)(\/.*)?$/i, '$1$2');
+  }
+
+  try {
+    const response = await fetch(cleanUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        'Referer': cleanUrl
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+
+    if (!response.ok) {
+      // Fallback attempt: if https failed, try original URL or weserv proxy
+      const weservUrl = `https://images.weserv.nl/?url=${encodeURIComponent(targetUrl)}&w=600&fit=cover&output=jpg`;
+      const weservRes = await fetch(weservUrl, { signal: AbortSignal.timeout(8000) });
+      if (weservRes.ok) {
+        const ct = weservRes.headers.get('content-type') || 'image/jpeg';
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        const buffer = await weservRes.arrayBuffer();
+        return res.send(Buffer.from(buffer));
+      }
+      return res.status(response.status).send('Failed to fetch image');
+    }
+
+    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+
+    const buffer = await response.arrayBuffer();
+    res.send(Buffer.from(buffer));
+  } catch (error: any) {
+    // Try weserv fallback on fetch failure
+    try {
+      const weservUrl = `https://images.weserv.nl/?url=${encodeURIComponent(targetUrl)}&w=600&fit=cover&output=jpg`;
+      const weservRes = await fetch(weservUrl, { signal: AbortSignal.timeout(8000) });
+      if (weservRes.ok) {
+        const ct = weservRes.headers.get('content-type') || 'image/jpeg';
+        res.setHeader('Content-Type', ct);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        const buffer = await weservRes.arrayBuffer();
+        return res.send(Buffer.from(buffer));
+      }
+    } catch (e) {}
+
+    res.status(500).send(`Image proxy error: ${error.message}`);
+  }
+});
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

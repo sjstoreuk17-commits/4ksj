@@ -5,6 +5,7 @@
 
 import { XtreamAuth, XtreamCategory, XtreamStream, XtreamSeries, XtreamSeriesInfo, XtreamEpisode } from '../types';
 import { fetchApiData, resolveDirectMediaUrl, resolveDirectMediaUrlsBatch } from '../services/proxyEngine';
+import { normalizeImageUrl } from './imageUtils';
 
 export class XtreamService {
   private auth: XtreamAuth;
@@ -55,19 +56,53 @@ export class XtreamService {
   }
 
   async getVodStreams(categoryId?: string): Promise<XtreamStream[]> {
-    return this.fetchAction<XtreamStream[]>('get_vod_streams', categoryId ? { category_id: categoryId } : {});
+    const streams = await this.fetchAction<XtreamStream[]>('get_vod_streams', categoryId ? { category_id: categoryId } : {});
+    if (Array.isArray(streams)) {
+      return streams.map(s => ({
+        ...s,
+        stream_icon: normalizeImageUrl(s.stream_icon, this.auth.url)
+      }));
+    }
+    return streams;
   }
 
   async getSeries(categoryId?: string): Promise<XtreamSeries[]> {
-    return this.fetchAction<XtreamSeries[]>('get_series', categoryId ? { category_id: categoryId } : {});
+    const series = await this.fetchAction<XtreamSeries[]>('get_series', categoryId ? { category_id: categoryId } : {});
+    if (Array.isArray(series)) {
+      return series.map(s => ({
+        ...s,
+        cover: normalizeImageUrl(s.cover, this.auth.url)
+      }));
+    }
+    return series;
   }
 
   async getSeriesInfo(seriesId: number): Promise<XtreamSeriesInfo> {
-    return this.fetchAction<XtreamSeriesInfo>('get_series_info', { series_id: seriesId });
+    const info = await this.fetchAction<XtreamSeriesInfo>('get_series_info', { series_id: seriesId });
+    if (info && info.info) {
+      info.info.cover = normalizeImageUrl(info.info.cover, this.auth.url);
+      if (Array.isArray(info.info.backdrop_path)) {
+        info.info.backdrop_path = info.info.backdrop_path.map(b => normalizeImageUrl(b, this.auth.url));
+      }
+    }
+    return info;
   }
 
   async getVodInfo(vodId: number): Promise<any> {
-    return this.fetchAction<any>('get_vod_info', { vod_id: vodId });
+    const info = await this.fetchAction<any>('get_vod_info', { vod_id: vodId });
+    if (info) {
+      if (info.info) {
+        if (info.info.movie_image) info.info.movie_image = normalizeImageUrl(info.info.movie_image, this.auth.url);
+        if (info.info.stream_icon) info.info.stream_icon = normalizeImageUrl(info.info.stream_icon, this.auth.url);
+        if (info.info.cover) info.info.cover = normalizeImageUrl(info.info.cover, this.auth.url);
+      }
+      if (info.movie_data) {
+        if (info.movie_data.movie_image) info.movie_data.movie_image = normalizeImageUrl(info.movie_data.movie_image, this.auth.url);
+        if (info.movie_data.stream_icon) info.movie_data.stream_icon = normalizeImageUrl(info.movie_data.stream_icon, this.auth.url);
+        if (info.movie_data.cover) info.movie_data.cover = normalizeImageUrl(info.movie_data.cover, this.auth.url);
+      }
+    }
+    return info;
   }
 
   private forceHttp(url: string, forcePort80: boolean = false): string {

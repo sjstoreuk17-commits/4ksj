@@ -64,6 +64,7 @@ import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
 import { XtreamAuth, XtreamCategory, XtreamStream, XtreamSeries, XtreamSeriesInfo, XtreamEpisode, M3UEntry, M3UPlaylist } from './types';
 import { copyToClipboard, parseM3U } from './lib/m3uParser';
+import { normalizeImageUrl, handleImageFallbackError } from './lib/imageUtils';
 import { fetchApiData, resolveDirectMediaUrl, resolveDirectMediaUrlsBatch } from './services/proxyEngine';
 import { MergerService, MergedSeriesItem } from './services/mergerService';
 import { PosterGenerator } from './services/posterGenerator';
@@ -240,7 +241,7 @@ export default function App() {
       // Using fetchApiData instead of direct fetch to /api/proxy
       const content = await fetchApiData(m3uUrl, false);
       
-      const playlist = parseM3U(typeof content === 'string' ? content : JSON.stringify(content));
+      const playlist = parseM3U(typeof content === 'string' ? content : JSON.stringify(content), m3uUrl);
       
       setM3uPlaylist(playlist);
       setIsM3UMode(true);
@@ -264,7 +265,7 @@ export default function App() {
           name: e.name,
           stream_type: 'movie',
           stream_id: e.id,
-          stream_icon: e.logo || '',
+          stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
           category_id: e.group,
           container_extension: 'ts',
           direct_source: e.url,
@@ -287,7 +288,7 @@ export default function App() {
             num: 0,
             name: baseName,
             series_id: Math.floor(Math.random() * 1000000),
-            cover: e.logo || '',
+            cover: normalizeImageUrl(e.logo || '', m3uUrl),
             plot: 'M3U_SYNTHETIC_GROUP',
             cast: '', director: '', genre: e.group, releaseDate: '', last_modified: '', rating: '', rating_5_0: 0,
             backdrop_path: [], youtube_trailer: '', episode_run_time: '',
@@ -306,7 +307,7 @@ export default function App() {
           season: 1,
           title: e.name,
           container_extension: 'ts',
-          info: { duration: '', movie_image: e.logo || '', plot: '', rating: '', release_date: '' },
+          info: { duration: '', movie_image: normalizeImageUrl(e.logo || '', m3uUrl), plot: '', rating: '', release_date: '' },
           raw_url: e.url // Custom field for M3U direct playback
         } as any);
       });
@@ -2255,8 +2256,8 @@ const BulkExporterModal = ({
           
           return { 
             ...item, 
-            cover: cachedIcon || item.cover,
-            stream_icon: cachedIcon || item.stream_icon,
+            cover: normalizeImageUrl(cachedIcon || item.cover, xtream?.['auth']?.url),
+            stream_icon: normalizeImageUrl(cachedIcon || item.stream_icon, xtream?.['auth']?.url),
             final_episode_count: regCount,
             total_episodes: regCount,
             category_name: cat ? cat.category_name : ''
@@ -2387,12 +2388,20 @@ const BulkExporterModal = ({
 
         <div className="space-y-8">
            <div className="grid grid-cols-4 sm:grid-cols-6 gap-3">
-             {selectedItems.map((s, idx) => (
-               <div key={idx} className="aspect-square hacker-border overflow-hidden relative group">
-                 <img src={s.cover || s.stream_icon} className="w-full h-full object-cover opacity-80" referrerPolicy="no-referrer" />
-                 <div className="absolute inset-0 bg-[#00FF00]/10" />
-               </div>
-             ))}
+             {selectedItems.map((s, idx) => {
+               const imgSrc = normalizeImageUrl(s.cover || s.stream_icon, xtream?.['auth']?.url);
+               return (
+                 <div key={idx} className="aspect-square hacker-border overflow-hidden relative group">
+                   <img 
+                     src={imgSrc} 
+                     className="w-full h-full object-cover opacity-80" 
+                     referrerPolicy="no-referrer" 
+                     onError={(e) => handleImageFallbackError(e, imgSrc)}
+                   />
+                   <div className="absolute inset-0 bg-[#00FF00]/10" />
+                 </div>
+               );
+             })}
            </div>
         </div>
 
@@ -2556,10 +2565,13 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
       }
     }
     
-    const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${ep.title}" tvg-logo="${series.cover}" group-title="${series.name}",${ep.title}\r\n${link}\r\n`;
+    const normalizedCover = normalizeImageUrl(series.cover);
+    const m3u = `#EXTM3U\r\n#EXTINF:-1 tvg-id="" tvg-name="${ep.title}" tvg-logo="${normalizedCover}" group-title="${series.name}",${ep.title}\r\n${link}\r\n`;
     copyToClipboard(m3u);
     addLog(`EPISODE_LINK_COPIED: ${ep.title.substring(0, 20)}... ${forceDirect || resolveDirectSource ? '[DIRECT SOURCE]' : ''}`);
   };
+
+  const normalizedCover = normalizeImageUrl(series.cover);
 
   return (
     <motion.div 
@@ -2597,7 +2609,12 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
         <div className="flex-1 overflow-hidden flex flex-col lg:flex-row">
           {/* Cover & Info Sidebar */}
           <div className="w-full lg:w-72 p-6 border-r border-[#00FF00]/10 flex flex-col gap-4 overflow-y-auto hidden lg:flex">
-            <img src={series.cover} className="w-full aspect-[2/3] object-cover hacker-border shadow-lg" referrerPolicy="no-referrer" />
+            <img 
+              src={normalizedCover} 
+              className="w-full aspect-[2/3] object-cover hacker-border shadow-lg" 
+              referrerPolicy="no-referrer" 
+              onError={(e) => handleImageFallbackError(e, normalizedCover)} 
+            />
             
             <div className="space-y-4">
               <div className="space-y-1">
@@ -2630,7 +2647,7 @@ const SeriesDetailModal = ({ series, xtream, onClose, addLog, resolveDirectSourc
                 <p className="text-[10px] opacity-70 leading-relaxed text-justify h-32 overflow-y-auto custom-scrollbar pr-2">{series.plot}</p>
               </div>
               <button 
-                onClick={() => { copyToClipboard(series.cover); addLog(`POSTER_URL_COPIED: ${series.name.substring(0, 15)}...`); }}
+                onClick={() => { copyToClipboard(normalizedCover); addLog(`POSTER_URL_COPIED: ${series.name.substring(0, 15)}...`); }}
                 className="w-full flex items-center justify-center gap-2 p-2 border border-[#00FF00]/20 hover:border-[#00FF00] hover:bg-[#00FF00]/5 transition-all"
               >
                 <ImageIcon className="w-3 h-3" />
@@ -3017,7 +3034,8 @@ const MediaDetailPageModal = ({
 
   const name = item.name;
   const movie = item as any;
-  const icon = movie.stream_icon || movie.movie_image || movie.icon || movie.cover || (type === 'series' ? (item as XtreamSeries).cover : '');
+  const rawIcon = movie.stream_icon || movie.movie_image || movie.icon || movie.cover || (type === 'series' ? (item as XtreamSeries).cover : '');
+  const icon = normalizeImageUrl(rawIcon, xtream ? (xtream as any).auth?.url : undefined);
   const id = ('stream_id' in item ? item.stream_id : ('series_id' in item ? item.series_id : (item as any).id)) || (item as any).stream_id || (item as any).series_id || 'N/A';
   const extension = 'container_extension' in item ? item.container_extension : 'mp4';
 
@@ -3213,7 +3231,13 @@ const MediaDetailPageModal = ({
           <div className="flex flex-col items-center justify-center">
             <div className="relative aspect-[2/3] w-full max-w-[240px] rounded-lg overflow-hidden border-2 border-[#00FF00]/50 shadow-[0_0_30px_rgba(0,255,0,0.2)]">
               {icon ? (
-                <img src={icon} alt={name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                <img 
+                  src={icon} 
+                  alt={name} 
+                  className="w-full h-full object-cover" 
+                  referrerPolicy="no-referrer" 
+                  onError={(e) => handleImageFallbackError(e, icon)} 
+                />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center bg-gray-950 text-gray-600 p-4 text-center">
                   <Database className="w-12 h-12 mb-2" />
@@ -3432,7 +3456,8 @@ const ContentCard = ({
 
   const name = item.name;
   const movie = item as any;
-  const initialIcon = movie.stream_icon || movie.movie_image || movie.icon || movie.cover || (type === 'series' ? (item as XtreamSeries).cover : '');
+  const rawInitialIcon = movie.stream_icon || movie.movie_image || movie.icon || movie.cover || (type === 'series' ? (item as XtreamSeries).cover : '');
+  const initialIcon = normalizeImageUrl(rawInitialIcon, xtream ? (xtream as any).auth?.url : undefined);
   const [icon, setIcon] = useState(initialIcon);
   const id = ('stream_id' in item ? item.stream_id : ('series_id' in item ? item.series_id : (item as any).id)) || (item as any).stream_id || (item as any).series_id || 'N/A';
   const numId = Number(id);
@@ -3448,8 +3473,11 @@ const ContentCard = ({
 
   useEffect(() => {
     const cached = iconRegistry?.get(numId);
-    if (cached && cached !== icon) {
-      setIcon(cached);
+    if (cached) {
+      const normalizedCached = normalizeImageUrl(cached, xtream ? (xtream as any).auth?.url : undefined);
+      if (normalizedCached !== icon) {
+        setIcon(normalizedCached);
+      }
     }
   }, [numId, iconRegistry]);
 
@@ -3513,7 +3541,8 @@ const ContentCard = ({
           const streamId = Number((item as XtreamStream).stream_id);
           if (!isNaN(streamId)) {
             xtream.getVodInfo(streamId).then(info => {
-              const fetchedIcon = info.movie_data?.movie_image || info.info?.movie_image || info.movie_data?.stream_icon || info.info?.stream_icon;
+              const rawFetchedIcon = info.movie_data?.movie_image || info.info?.movie_image || info.movie_data?.stream_icon || info.info?.stream_icon;
+              const fetchedIcon = normalizeImageUrl(rawFetchedIcon, xtream ? (xtream as any).auth?.url : undefined);
               if (fetchedIcon && !icon) {
                 setIcon(fetchedIcon);
                 setIconRegistry?.(prev => new Map(prev).set(numId, fetchedIcon));
@@ -3581,7 +3610,13 @@ const ContentCard = ({
       <div className={`absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-all z-10 ${isSelected ? 'bg-black/40' : ''}`} />
       
       {icon ? (
-        <img src={icon} alt={name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" referrerPolicy="no-referrer" />
+        <img 
+          src={icon} 
+          alt={name} 
+          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" 
+          referrerPolicy="no-referrer" 
+          onError={(e) => handleImageFallbackError(e, icon)} 
+        />
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center opacity-20">
           <Database className="w-12 h-12 mb-2" />

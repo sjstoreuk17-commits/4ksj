@@ -1,3 +1,5 @@
+import { normalizeImageUrl } from '../lib/imageUtils';
+
 export class PosterGenerator {
   static async generateCollage(
     items: (any)[], 
@@ -67,7 +69,7 @@ export class PosterGenerator {
         // Robust Metadata Extraction
         const itemName = (item.name || item.title || item.stream_name || item.displayName || 'UNKNOWN_ITEM').toString().trim();
         const itemCategory = (item.category_name || '').toString().trim();
-        const rawUrl = item.cover || item.stream_icon || item.movie_image || item.icon || item.thumbnail || '';
+        const rawUrl = normalizeImageUrl(item.cover || item.stream_icon || item.movie_image || item.icon || item.thumbnail || '');
 
         onProgress?.(`EXPORTING: ${itemName.substring(0, 20)}...`);
 
