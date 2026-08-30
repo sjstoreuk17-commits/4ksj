@@ -74,6 +74,7 @@ import { signInAnonymously, onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where, deleteDoc, serverTimestamp } from 'firebase/firestore';
 
 import { HackingLoader } from './components/HackingLoader';
+import { RecentPosterModal } from './components/RecentPosterModal';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
 
@@ -141,6 +142,15 @@ export default function App() {
   const [episodeRegistry, setEpisodeRegistry] = useState<Map<number, number>>(new Map());
   const [iconRegistry, setIconRegistry] = useState<Map<number, string>>(new Map());
   const [showMergerModal, setShowMergerModal] = useState(false);
+
+  // Time-Based Hourly Poster Generation State
+  const [showRecentPosterModal, setShowRecentPosterModal] = useState(false);
+  const [recentPosterInitialType, setRecentPosterInitialType] = useState<'movie' | 'series'>('series');
+
+  const openRecentPosterGenerator = (type: 'movie' | 'series' = 'series') => {
+    setRecentPosterInitialType(type);
+    setShowRecentPosterModal(true);
+  };
 
   // Global Sync Results
   const [activeSyncReport, setActiveSyncReport] = useState<{ report: SyncReport, name: string } | null>(null);
@@ -1142,6 +1152,17 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-3 lg:gap-6">
+          {/* Hourly Recent Poster Machine Quick Action */}
+          <button 
+            id="topbar-hourly-poster-btn"
+            onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
+            className="text-[8px] lg:text-[10px] uppercase font-bold border border-yellow-400/50 bg-yellow-400/10 hover:bg-yellow-400 hover:text-black text-yellow-400 px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 shadow-[0_0_10px_rgba(250,204,21,0.15)]"
+            title="Generate Time-Based Posters (Last 24h, 48h, etc.)"
+          >
+            <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
+            <span>HOURLY POSTERS</span>
+          </button>
+
           {/* Direct Source Quick Toggle */}
           <button 
             onClick={() => setResolveDirectSource(!resolveDirectSource)}
@@ -1190,6 +1211,13 @@ export default function App() {
               label="Series Vault" 
               active={currentView === 'series'} 
               onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
+            />
+
+            <SidebarBtn 
+              icon={<Clock className="text-yellow-400" />} 
+              label="Hourly Posters" 
+              active={false} 
+              onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')} 
             />
 
             {auth.username === adminAuth.username && (
@@ -1370,20 +1398,31 @@ export default function App() {
                   ) : currentView === 'home' ? (
                     <div className="grid grid-cols-1 gap-8 lg:gap-12">
                       <div className="space-y-6">
-                        <header className="flex items-center justify-between border-b border-[#00FF00]/20 pb-4">
+                        <header className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#00FF00]/20 pb-4 gap-3">
                           <div className="flex items-center gap-3">
                             <Zap className="w-5 h-5 lg:w-6 lg:h-6 text-yellow-400" />
                             <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Recently Cracked Movies (Unlimited)</h3>
                           </div>
-                          <button 
-                            onClick={() => {
-                              setCurrentView('movies');
-                              setCategorySelection({ id: 'recently_added', name: 'Recently Cracked Movies' });
-                            }} 
-                            className="text-[8px] lg:text-[10px] uppercase font-bold opacity-40 hover:opacity-100 flex items-center gap-2"
-                          >
-                             Full Archive <ChevronRight className="w-3 h-3" />
-                          </button>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              id="home-movie-hourly-poster-btn"
+                              onClick={() => openRecentPosterGenerator('movie')}
+                              className="text-[8px] lg:text-[10px] uppercase font-bold border border-yellow-400/50 bg-yellow-400/10 hover:bg-yellow-400 hover:text-black text-yellow-400 px-2.5 py-1 transition-all flex items-center gap-1.5 shadow-[0_0_10px_rgba(250,204,21,0.15)]"
+                              title="Generate Movie Poster by Hours (e.g. Last 24 Hours)"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
+                              <span>HOURLY MOVIE POSTER</span>
+                            </button>
+                            <button 
+                              onClick={() => {
+                                setCurrentView('movies');
+                                setCategorySelection({ id: 'recently_added', name: 'Recently Cracked Movies' });
+                              }} 
+                              className="text-[8px] lg:text-[10px] uppercase font-bold opacity-50 hover:opacity-100 flex items-center gap-1.5 border border-white/10 px-2 py-1"
+                            >
+                               Full Archive <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
                         </header>
                         <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 lg:gap-4">
                           {recentlyAddedMovies.slice(0, 100).map(item => (
@@ -1408,20 +1447,31 @@ export default function App() {
                       </div>
 
                       <div className="space-y-6">
-                        <header className="flex items-center justify-between border-b border-[#00FF00]/20 pb-4 text-blue-400">
+                        <header className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#00FF00]/20 pb-4 gap-3 text-blue-400">
                           <div className="flex items-center gap-3">
                             <BarChart3 className="w-5 h-5 lg:w-6 lg:h-6" />
                             <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Recently Added Web Series (Unlimited)</h3>
                           </div>
-                          <button 
-                            onClick={() => {
-                              setCurrentView('series');
-                              setCategorySelection({ id: 'recently_added', name: 'Recently Added Web Series' });
-                            }} 
-                            className="text-[8px] lg:text-[10px] uppercase font-bold opacity-40 hover:opacity-100 flex items-center gap-2"
-                          >
-                             Full Archive <ChevronRight className="w-3 h-3" />
-                          </button>
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              id="home-series-hourly-poster-btn"
+                              onClick={() => openRecentPosterGenerator('series')}
+                              className="text-[8px] lg:text-[10px] uppercase font-bold border border-[#00FF00]/50 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black text-[#00FF00] px-2.5 py-1 transition-all flex items-center gap-1.5 shadow-[0_0_10px_rgba(0,255,0,0.15)]"
+                              title="Generate Web Series Poster by Hours (e.g. Last 24 Hours)"
+                            >
+                              <Clock className="w-3.5 h-3.5 text-[#00FF00] animate-pulse" />
+                              <span>HOURLY SERIES POSTER</span>
+                            </button>
+                            <button 
+                              onClick={() => {
+                                setCurrentView('series');
+                                setCategorySelection({ id: 'recently_added', name: 'Recently Added Web Series' });
+                              }} 
+                              className="text-[8px] lg:text-[10px] uppercase font-bold opacity-50 hover:opacity-100 flex items-center gap-1.5 border border-white/10 px-2 py-1 text-white/70"
+                            >
+                               Full Archive <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
                         </header>
                         <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 lg:gap-4">
                           {recentlyAddedSeries.slice(0, 100).map(item => (
@@ -1521,8 +1571,16 @@ export default function App() {
                                 </span>
                               </div>
                             </div>
-                               <div className="flex flex-wrap items-center gap-2 lg:gap-4">
-                               {(currentView === 'series' || currentView === 'movies') && selectedCategory && (
+                            <div className="flex flex-wrap items-center gap-2 lg:gap-4">
+                              <button
+                                id="cat-hourly-poster-btn"
+                                onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
+                                className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-yellow-400/50 text-yellow-400 hover:bg-yellow-400 hover:text-black whitespace-nowrap shadow-[0_0_10px_rgba(250,204,21,0.15)]"
+                                title="Open Hourly Poster Machine (Last 24h, 48h, etc.)"
+                              >
+                                <Clock className="w-3 h-3 text-yellow-400 animate-pulse" /> HOURLY_POSTERS
+                              </button>
+                              {(currentView === 'series' || currentView === 'movies') && selectedCategory && (
                                   <button 
                                     onClick={() => {
                                       setSelectionMode(!selectionMode);
@@ -1792,6 +1850,20 @@ export default function App() {
             step={syncProgress.step}
             details={syncProgress.details}
             name={syncProgress.name}
+          />
+        )}
+        {showRecentPosterModal && (
+          <RecentPosterModal
+            isOpen={showRecentPosterModal}
+            onClose={() => setShowRecentPosterModal(false)}
+            movies={currentStreams}
+            series={currentSeries}
+            vodCats={vodCats}
+            seriesCats={seriesCats}
+            xtream={xtream}
+            addLog={addLog}
+            iconRegistry={iconRegistry}
+            initialType={recentPosterInitialType}
           />
         )}
       </AnimatePresence>
@@ -2281,7 +2353,9 @@ const BulkExporterModal = ({
               chunk, 
               type, 
               (msg) => addLog(`[PART ${partNum}] ${msg}`),
-              `${partNum}`
+              undefined,
+              undefined,
+              { pageNumber: partNum, totalPages: totalChunks }
             );
 
             // Extract the base64-encoded image string from the data URL
