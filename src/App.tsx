@@ -75,6 +75,7 @@ import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, getDocs, query, wh
 
 import { HackingLoader } from './components/HackingLoader';
 import { RecentPosterModal } from './components/RecentPosterModal';
+import { sequenceItemsWithGrouping, smartChunkGroupedItems } from './lib/titleGrouping';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
 
@@ -2336,16 +2337,28 @@ const BulkExporterModal = ({
           };
         });
 
+        // Sequence multi-language variants (Hindi, Turkish, etc.) together
+        const sequencedEnrichedItems = sequenceItemsWithGrouping(
+          enrichedItems,
+          item => item.name || '',
+          item => (item.added || item.last_modified || 0)
+        ).sequencedItems;
+
         if (posterMode === 'split') {
-          const chunkSize = 12;
-          const totalChunks = Math.ceil(enrichedItems.length / chunkSize);
-          addLog(`POSTER_FRAME: SPLIT_MODE ENABLED. CREATING ${totalChunks} COLLAGES (max 12 items each)...`);
+          const chunks = smartChunkGroupedItems(
+            sequencedEnrichedItems,
+            item => item.name || '',
+            item => (item.added || item.last_modified || 0),
+            12
+          );
+          const totalChunks = chunks.length;
+          addLog(`POSTER_FRAME: SPLIT_MODE ENABLED. CREATING ${totalChunks} COLLAGES (keeping same-title variants on the same page)...`);
 
           const zip = new JSZip();
           const itemBaseName = selectedItems[0]?.name?.replace(/\s+/g, '_') || 'EXPORT';
 
           for (let i = 0; i < totalChunks; i++) {
-            const chunk = enrichedItems.slice(i * chunkSize, (i + 1) * chunkSize);
+            const chunk = chunks[i];
             const partNum = i + 1;
             addLog(`POSTER_FRAME: GENERATING PART ${partNum}/${totalChunks} (${chunk.length} ITEMS)...`);
             
@@ -2377,8 +2390,8 @@ const BulkExporterModal = ({
           document.body.removeChild(a);
           addLog(`POSTER_FRAME: ZIP FILE [${zipFileName}] DOWNLOAD SUCCESSFULLY TRIGGERED.`);
         } else {
-          addLog("POSTER_FRAME: GENERATING LUXURY COLLAGE...");
-          const dataUrl = await PosterGenerator.generateCollage(enrichedItems, type, (msg) => addLog(msg));
+          addLog("POSTER_FRAME: GENERATING LUXURY COLLAGE (GROUPED VARIANTS)...");
+          const dataUrl = await PosterGenerator.generateCollage(sequencedEnrichedItems, type, (msg) => addLog(msg));
           const a = document.createElement('a');
           a.href = dataUrl;
           const fileName = `${selectedItems[0].name.replace(/\s+/g, '_')}_POSTER_FRAME.jpg`;

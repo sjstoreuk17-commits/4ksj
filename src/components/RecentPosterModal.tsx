@@ -31,6 +31,7 @@ import { XtreamStream, XtreamSeries, XtreamCategory } from '../types';
 import { XtreamService } from '../lib/xtreamService';
 import { PosterGenerator } from '../services/posterGenerator';
 import { normalizeImageUrl, handleImageFallbackError } from '../lib/imageUtils';
+import { sequenceItemsWithGrouping, smartChunkGroupedItems } from '../lib/titleGrouping';
 
 export interface RecentPosterModalProps {
   isOpen: boolean;
@@ -132,6 +133,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
   const [posterMode, setPosterMode] = useState<'single' | 'split'>('single');
   const [columns, setColumns] = useState<number>(4);
   const [itemsPerPart, setItemsPerPart] = useState<number>(12);
+  const [groupVariantsTogether, setGroupVariantsTogether] = useState<boolean>(true);
   const [customHeadline, setCustomHeadline] = useState<string>('');
   const [customSubtitle, setCustomSubtitle] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -172,7 +174,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
     return maxTs > 0 ? maxTs : Date.now();
   }, [rawPool]);
 
-  // Filtered pool based on hours and time anchor
+  // Filtered pool based on hours and time anchor, grouped so same titles stay contiguous
   const matchingItems = useMemo(() => {
     const anchorMs = timeAnchor === 'latest' ? latestTimestampInPool : Date.now();
     const cutoffMs = anchorMs - (hours * 3600 * 1000);
@@ -189,11 +191,41 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
         const name = (item.name || (item as any).title || '').toLowerCase();
         return name.includes(searchFilter.toLowerCase().trim());
       })
-      .sort((a, b) => b.ts - a.ts) // Newest first
       .map(({ item }) => item);
 
-    return filtered;
-  }, [rawPool, timeAnchor, latestTimestampInPool, hours, searchFilter]);
+    if (groupVariantsTogether) {
+      const { sequencedItems } = sequenceItemsWithGrouping(
+        filtered,
+        (item: any) => item.name || item.title || '',
+        item => getItemTimestampMs(item)
+      );
+      return sequencedItems;
+    }
+
+    return filtered.sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a));
+  }, [rawPool, timeAnchor, latestTimestampInPool, hours, searchFilter, groupVariantsTogether]);
+
+  // Pre-calculate variant counts to show badges on multi-language versions of the same title
+  const variantInfoMap = useMemo(() => {
+    const map = new Map<string | number, { count: number; baseTitle: string }>();
+    if (!groupVariantsTogether || matchingItems.length === 0) return map;
+
+    const { groups } = sequenceItemsWithGrouping(
+      matchingItems,
+      (item: any) => item.name || item.title || '',
+      item => getItemTimestampMs(item)
+    );
+
+    for (const group of groups) {
+      for (const it of group.items) {
+        const id = (it as any).series_id || (it as any).stream_id || (it as any).id;
+        if (id !== undefined) {
+          map.set(id, { count: group.items.length, baseTitle: group.baseTitle });
+        }
+      }
+    }
+    return map;
+  }, [matchingItems, groupVariantsTogether]);
 
   // Auto-select all matching items whenever matchingItems list changes
   useEffect(() => {
@@ -256,6 +288,20 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
     });
   }, [activeSelectedItems, contentType, vodCats, seriesCats, iconRegistry, xtream]);
 
+  const estimatedParts = useMemo(() => {
+    if (posterMode !== 'split' || enrichedSelectedItems.length === 0) return 1;
+    if (groupVariantsTogether) {
+      const chunks = smartChunkGroupedItems(
+        enrichedSelectedItems,
+        (item: any) => item.name || item.title || '',
+        item => getItemTimestampMs(item),
+        itemsPerPart
+      );
+      return chunks.length;
+    }
+    return Math.ceil(enrichedSelectedItems.length / itemsPerPart);
+  }, [posterMode, enrichedSelectedItems, groupVariantsTogether, itemsPerPart]);
+
   const handleGeneratePosters = async () => {
     if (enrichedSelectedItems.length === 0) return;
 
@@ -266,17 +312,41 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
     try {
       const itemBaseName = `${contentType === 'series' ? 'SERIES' : 'MOVIES'}_RECENT_${hours}H`;
 
+      // Sequence variants together so all language versions (Hindi, Turkish, etc.) appear consecutively in order
+      const finalItems = groupVariantsTogether
+        ? sequenceItemsWithGrouping(
+            enrichedSelectedItems,
+            (item: any) => item.name || item.title || '',
+            item => getItemTimestampMs(item)
+          ).sequencedItems
+        : enrichedSelectedItems;
+
       if (posterMode === 'split') {
-        const chunkSize = itemsPerPart;
-        const totalChunks = Math.ceil(enrichedSelectedItems.length / chunkSize);
-        addLog(`POSTER_FRAME: SPLIT_MODE ACTIVATED (${totalChunks} PARTS OF MAX ${chunkSize} ITEMS)...`);
+        const chunks = groupVariantsTogether
+          ? smartChunkGroupedItems(
+              finalItems,
+              (item: any) => item.name || item.title || '',
+              item => getItemTimestampMs(item),
+              itemsPerPart
+            )
+          : (function() {
+              const arr: any[][] = [];
+              const cSize = itemsPerPart;
+              for (let i = 0; i < Math.ceil(finalItems.length / cSize); i++) {
+                arr.push(finalItems.slice(i * cSize, (i + 1) * cSize));
+              }
+              return arr;
+            })();
+
+        const totalChunks = chunks.length;
+        addLog(`POSTER_FRAME: SPLIT_MODE ACTIVATED (${totalChunks} PARTS). VARIANT_GROUPING: ${groupVariantsTogether ? 'ACTIVE (PREVENTING SPLITS)' : 'OFF'}...`);
 
         const zip = new JSZip();
 
         for (let i = 0; i < totalChunks; i++) {
-          const chunk = enrichedSelectedItems.slice(i * chunkSize, (i + 1) * chunkSize);
+          const chunk = chunks[i];
           const partNum = i + 1;
-          setProgressStatus(`GENERATING PART ${partNum}/${totalChunks}...`);
+          setProgressStatus(`GENERATING PART ${partNum}/${totalChunks} (${chunk.length} ITEMS)...`);
           
           const cleanTitle = customHeadline || (contentType === 'series' 
             ? 'RECENTLY UPDATED WEB SERIES / EPISODES' 
@@ -324,7 +394,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
           : 'RECENTLY ADDED MOVIES');
 
         const dataUrl = await PosterGenerator.generateCollage(
-          enrichedSelectedItems,
+          finalItems,
           contentType,
           (msg) => {
             setProgressStatus(msg);
@@ -651,6 +721,30 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Same-Title Variant Grouping & Page Integrity Toggle */}
+                <div className="pt-2 border-t border-[#00FF00]/15 flex items-center justify-between text-[9px]">
+                  <div className="flex flex-col pr-2">
+                    <span className="font-bold text-yellow-400 flex items-center gap-1">
+                      <Layers className="w-3 h-3 text-yellow-400 shrink-0" />
+                      GROUP SAME TITLES (KEEP ON SAME PAGE)
+                    </span>
+                    <span className="text-[8px] opacity-60">
+                      Places language variants (Hindi, Turkish, etc.) in line and prevents splitting across pages
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGroupVariantsTogether(!groupVariantsTogether)}
+                    className={`px-2.5 py-1 rounded text-[8px] font-black uppercase transition-all border shrink-0 ${
+                      groupVariantsTogether
+                        ? 'border-yellow-400 bg-yellow-400/20 text-yellow-400 shadow-[0_0_8px_rgba(250,204,21,0.25)]'
+                        : 'border-white/20 text-white/40 bg-black/40'
+                    }`}
+                  >
+                    {groupVariantsTogether ? 'ACTIVE' : 'OFF'}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -727,6 +821,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                       const cachedIcon = !isNaN(idNum) ? iconRegistry?.get(idNum) : undefined;
                       const rawIcon = cachedIcon || (item as any).cover || (item as any).stream_icon || (item as any).movie_image;
                       const imgSrc = normalizeImageUrl(rawIcon, xtream ? (xtream as any).auth?.url : undefined);
+                      const variantInfo = id !== undefined ? variantInfoMap.get(id) : undefined;
 
                       return (
                         <div
@@ -753,6 +848,19 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                               </div>
                             )}
 
+                            {/* Multi-variant indicator badge */}
+                            {variantInfo && variantInfo.count > 1 && (
+                              <div className="absolute top-1.5 left-1.5 z-10">
+                                <span 
+                                  className="text-[7px] font-mono px-1 py-0.5 bg-yellow-400 text-black font-black rounded shadow flex items-center gap-0.5"
+                                  title={`Part of grouped title with ${variantInfo.count} variants`}
+                                >
+                                  <Layers className="w-2.5 h-2.5" />
+                                  {variantInfo.count}x
+                                </span>
+                              </div>
+                            )}
+
                             {/* Checkbox badge */}
                             <div className="absolute top-1.5 right-1.5 z-10">
                               {isSelected ? (
@@ -774,9 +882,14 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                             <h4 className="text-[10px] font-bold uppercase truncate text-white group-hover:text-[#00FF00]">
                               {item.name}
                             </h4>
-                            <p className="text-[8px] opacity-50 uppercase truncate">
-                              {(item as any).category_name || (item as any).genre || `ID: ${id}`}
-                            </p>
+                            <div className="flex items-center justify-between text-[8px] opacity-50 uppercase truncate">
+                              <span className="truncate">{(item as any).category_name || (item as any).genre || `ID: ${id}`}</span>
+                              {variantInfo && variantInfo.count > 1 && (
+                                <span className="text-yellow-400 font-bold ml-1 shrink-0">
+                                  {variantInfo.count} vars
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -834,7 +947,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                     <span>
                       {posterMode === 'single'
                         ? `Generate Poster (${enrichedSelectedItems.length})`
-                        : `Generate ZIP (${Math.ceil(enrichedSelectedItems.length / itemsPerPart)} Parts)`}
+                        : `Generate ZIP (${estimatedParts} Parts)`}
                     </span>
                   </>
                 )}
