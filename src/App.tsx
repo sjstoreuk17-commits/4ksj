@@ -114,10 +114,19 @@ export default function App() {
 
   const [vodCats, setVodCats] = useState<XtreamCategory[]>([]);
   const [seriesCats, setSeriesCats] = useState<XtreamCategory[]>([]);
+  const [liveCats, setLiveCats] = useState<XtreamCategory[]>([]);
   const [currentStreams, setCurrentStreams] = useState<XtreamStream[]>([]);
   const [currentSeries, setCurrentSeries] = useState<XtreamSeries[]>([]);
+  const [currentLive, setCurrentLive] = useState<XtreamStream[]>([]);
   
-  const [currentView, setCurrentView] = useState<'home' | 'movies' | 'series' | 'admin_panel'>('home');
+  // Data extraction checkboxes: Movies, Web Series, Live TV
+  const [syncScope, setSyncScope] = useState<{ movies: boolean; series: boolean; live: boolean }>({
+    movies: true,
+    series: true,
+    live: true
+  });
+  
+  const [currentView, setCurrentView] = useState<'home' | 'movies' | 'series' | 'live' | 'admin_panel'>('home');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [categorySearchQuery, setCategorySearchQuery] = useState('');
@@ -127,7 +136,7 @@ export default function App() {
   const [isDataLoaded, setIsDataLoaded] = useState(false);
   
   const [selectedSeriesForDetail, setSelectedSeriesForDetail] = useState<XtreamSeries | null>(null);
-  const [selectedMediaDetail, setSelectedMediaDetail] = useState<{ item: XtreamStream | XtreamSeries, type: 'movie' | 'series' } | null>(null);
+  const [selectedMediaDetail, setSelectedMediaDetail] = useState<{ item: XtreamStream | XtreamSeries, type: 'movie' | 'series' | 'live' } | null>(null);
   const [sortBy, setSortBy] = useState<'top_added' | 'old_added' | 'alphabetical'>('top_added');
 
   // Direct Source Extraction Option (Resolves 302 redirects to actual CDN source URLs)
@@ -259,73 +268,129 @@ export default function App() {
       setCurrentView('home');
       setIsLoggedIn(true);
       
-      const movieCats: XtreamCategory[] = playlist.categories
-        .filter(c => playlist.entries.some(e => e.group === c && (e.type === 'movie' || (playlist.entries.filter(x => x.type !== 'unknown').length === 0 && e.type === 'unknown'))))
-        .map(c => ({ category_id: c, category_name: c, parent_id: 0 }));
-      setVodCats(movieCats);
+      const activeScope = (syncScope.movies || syncScope.series || syncScope.live) 
+        ? syncScope 
+        : { movies: true, series: true, live: true };
 
-      const seriesCats: XtreamCategory[] = playlist.categories
-        .filter(c => playlist.entries.some(e => e.group === c && e.type === 'series'))
-        .map(c => ({ category_id: c, category_name: c, parent_id: 0 }));
-      setSeriesCats(seriesCats);
+      // Movies extraction
+      if (activeScope.movies) {
+        const movieCats: XtreamCategory[] = playlist.categories
+          .filter(c => playlist.entries.some(e => e.group === c && (e.type === 'movie' || (playlist.entries.filter(x => x.type !== 'unknown').length === 0 && e.type === 'unknown'))))
+          .map(c => ({ category_id: c, category_name: c, parent_id: 0 }));
+        setVodCats(movieCats);
 
-      const movies: XtreamStream[] = playlist.entries
-        .filter(e => e.type === 'movie' || (playlist.entries.filter(x => x.type !== 'unknown').length === 0 && e.type === 'unknown'))
-        .map((e, i) => ({
-          num: i + 1,
-          name: e.name,
-          stream_type: 'movie',
-          stream_id: e.id,
-          stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
-          category_id: e.group,
-          container_extension: 'ts',
-          direct_source: e.url,
-          rating: '', rating_5_0: 0, added: '',
-          custom_sid: ''
-        }));
-      setCurrentStreams(movies);
-
-      // Map & GROUP Series for M3U to enable EXTRACT_EPISODES for raw playlists
-      const seriesEntries = playlist.entries.filter(e => e.type === 'series');
-      const seriesMap = new Map<string, XtreamSeries & { localEpisodes?: XtreamEpisode[] }>();
-
-      seriesEntries.forEach(e => {
-        // Group by base name to treat individual M3U lines as one series
-        // Remove Season/Episode tags but keep language info in brackets
-        const baseName = e.name.replace(/\s*[sS]\d+\s*[eE]\d+|\s*[sS]eason\s*\d+\s*[eE]pisode\s*\d+/i, '').trim() || e.name;
-        
-        if (!seriesMap.has(baseName)) {
-          seriesMap.set(baseName, {
-            num: 0,
-            name: baseName,
-            series_id: Math.floor(Math.random() * 1000000),
-            cover: normalizeImageUrl(e.logo || '', m3uUrl),
-            plot: 'M3U_SYNTHETIC_GROUP',
-            cast: '', director: '', genre: e.group, releaseDate: '', last_modified: '', rating: '', rating_5_0: 0,
-            backdrop_path: [], youtube_trailer: '', episode_run_time: '',
+        const movies: XtreamStream[] = playlist.entries
+          .filter(e => e.type === 'movie' || (playlist.entries.filter(x => x.type !== 'unknown').length === 0 && e.type === 'unknown'))
+          .map((e, i) => ({
+            num: i + 1,
+            name: e.name,
+            stream_type: 'movie',
+            stream_id: e.id,
+            stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
             category_id: e.group,
-            localEpisodes: []
-          });
-        }
-        
-        const series = seriesMap.get(baseName)!;
-        const epMatch = e.name.match(/[eE](\d+)/);
-        const epNum = epMatch ? parseInt(epMatch[1]) : series.localEpisodes!.length + 1;
-        
-        series.localEpisodes!.push({
-          id: e.id,
-          episode_num: epNum,
-          season: 1,
-          title: e.name,
-          container_extension: 'ts',
-          info: { duration: '', movie_image: normalizeImageUrl(e.logo || '', m3uUrl), plot: '', rating: '', release_date: '' },
-          raw_url: e.url // Custom field for M3U direct playback
-        } as any);
-      });
+            container_extension: 'ts',
+            direct_source: e.url,
+            rating: '', rating_5_0: 0, added: '',
+            custom_sid: ''
+          }));
+        setCurrentStreams(movies);
+      } else {
+        setVodCats([]);
+        setCurrentStreams([]);
+      }
 
-      setCurrentSeries(Array.from(seriesMap.values()));
-      addLog(`M3U_PIPELINE_COMPLETE: ${playlist.entries.length} ITEMS EXTRACTED.`);
-      
+      // Series extraction
+      if (activeScope.series) {
+        const seriesCats: XtreamCategory[] = playlist.categories
+          .filter(c => playlist.entries.some(e => e.group === c && e.type === 'series'))
+          .map(c => ({ category_id: c, category_name: c, parent_id: 0 }));
+        setSeriesCats(seriesCats);
+
+        // Map & GROUP Series for M3U to enable EXTRACT_EPISODES for raw playlists
+        const seriesEntries = playlist.entries.filter(e => e.type === 'series');
+        const seriesMap = new Map<string, XtreamSeries & { localEpisodes?: XtreamEpisode[] }>();
+
+        seriesEntries.forEach(e => {
+          const baseName = e.name.replace(/\s*[sS]\d+\s*[eE]\d+|\s*[sS]eason\s*\d+\s*[eE]pisode\s*\d+/i, '').trim() || e.name;
+          
+          if (!seriesMap.has(baseName)) {
+            seriesMap.set(baseName, {
+              num: 0,
+              name: baseName,
+              series_id: Math.floor(Math.random() * 1000000),
+              cover: normalizeImageUrl(e.logo || '', m3uUrl),
+              plot: 'M3U_SYNTHETIC_GROUP',
+              cast: '', director: '', genre: e.group, releaseDate: '', last_modified: '', rating: '', rating_5_0: 0,
+              backdrop_path: [], youtube_trailer: '', episode_run_time: '',
+              category_id: e.group,
+              localEpisodes: []
+            });
+          }
+          
+          const series = seriesMap.get(baseName)!;
+          const epMatch = e.name.match(/[eE](\d+)/);
+          const epNum = epMatch ? parseInt(epMatch[1]) : series.localEpisodes!.length + 1;
+          
+          series.localEpisodes!.push({
+            id: e.id,
+            episode_num: epNum,
+            season: 1,
+            title: e.name,
+            container_extension: 'ts',
+            info: { duration: '', movie_image: normalizeImageUrl(e.logo || '', m3uUrl), plot: '', rating: '', release_date: '' },
+            raw_url: e.url
+          } as any);
+        });
+
+        setCurrentSeries(Array.from(seriesMap.values()));
+      } else {
+        setSeriesCats([]);
+        setCurrentSeries([]);
+      }
+
+      // Live TV Channels extraction
+      if (activeScope.live) {
+        const liveCategories: XtreamCategory[] = playlist.categories
+          .filter(c => playlist.entries.some(e => e.group === c && e.type === 'live'))
+          .map(c => ({ category_id: c, category_name: c, parent_id: 0 }));
+        setLiveCats(liveCategories);
+
+        const liveStreams: XtreamStream[] = playlist.entries
+          .filter(e => e.type === 'live')
+          .map((e, i) => ({
+            num: i + 1,
+            name: e.name,
+            stream_type: 'live',
+            stream_id: e.id,
+            stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
+            category_id: e.group,
+            container_extension: 'ts',
+            direct_source: e.url,
+            rating: '', rating_5_0: 0, added: '',
+            custom_sid: ''
+          }));
+        setCurrentLive(liveStreams);
+      } else {
+        setLiveCats([]);
+        setCurrentLive([]);
+      }
+
+      // Pick starting view based on active scope
+      if (activeScope.movies) {
+        setCurrentView('home');
+      } else if (activeScope.series) {
+        setCurrentView('series');
+      } else if (activeScope.live) {
+        setCurrentView('live');
+      } else {
+        setCurrentView('home');
+      }
+
+      setIsM3UMode(true);
+      setIsLoggedIn(true);
+      setIsDataLoaded(true);
+
+      addLog(`M3U_PIPELINE_COMPLETE: ${playlist.entries.length} TOTAL ITEMS EXTRACTED.`);
       await finalizeLoading();
     } catch (err: any) {
       setError(`Login failed: ${err.message}`);
@@ -489,38 +554,62 @@ export default function App() {
       setLoadingStep('BYPASSING_SECURITY_FIREWALL');
       await service.testConnection();
       
-      addLog('ACCESS GRANTED. FETCHING SCHEMAS...');
-      setLoadingStep('EXTRACTING_CATEGORY_DATA');
-      const [vCats, sCats] = await Promise.all([
-        service.getVodCategories(),
-        service.getSeriesCategories()
-      ]);
+      const activeScope = (syncScope.movies || syncScope.series || syncScope.live) 
+        ? syncScope 
+        : { movies: true, series: true, live: true };
 
-      setVodCats(vCats);
-      setSeriesCats(sCats);
+      addLog(`ACCESS GRANTED. FETCHING SCHEMAS [${activeScope.movies ? 'MOVIES ' : ''}${activeScope.series ? 'SERIES ' : ''}${activeScope.live ? 'LIVE_TV' : ''}]...`);
+      setLoadingStep('EXTRACTING_CATEGORY_DATA');
+
+      const catPromises: Promise<any>[] = [];
+      if (activeScope.movies) catPromises.push(service.getVodCategories()); else catPromises.push(Promise.resolve([]));
+      if (activeScope.series) catPromises.push(service.getSeriesCategories()); else catPromises.push(Promise.resolve([]));
+      if (activeScope.live) catPromises.push(service.getLiveCategories()); else catPromises.push(Promise.resolve([]));
+
+      const [vCats, sCats, lCats] = await Promise.all(catPromises);
+
+      setVodCats(vCats || []);
+      setSeriesCats(sCats || []);
+      setLiveCats(lCats || []);
       setLoginProgress(75);
       
-      addLog('FETCHING ENTIRE CONTENT DATABASE...');
+      addLog('FETCHING TARGET CONTENT DATABASE...');
       setLoadingStep('SYNCHRONIZING_DATABASE_CHUNKS');
-      const [streams, series] = await Promise.all([
-        service.getVodStreams(),
-        service.getSeries()
-      ]);
+
+      const streamPromises: Promise<any>[] = [];
+      if (activeScope.movies) streamPromises.push(service.getVodStreams()); else streamPromises.push(Promise.resolve([]));
+      if (activeScope.series) streamPromises.push(service.getSeries()); else streamPromises.push(Promise.resolve([]));
+      if (activeScope.live) streamPromises.push(service.getLiveStreams()); else streamPromises.push(Promise.resolve([]));
+
+      const [streams, series, live] = await Promise.all(streamPromises);
       
-      setCurrentStreams(streams);
-      setCurrentSeries(series);
+      setCurrentStreams(streams || []);
+      setCurrentSeries(series || []);
+      setCurrentLive(live || []);
+
+      // Default active view based on selected scope
+      if (activeScope.movies) {
+        setCurrentView('home');
+      } else if (activeScope.series) {
+        setCurrentView('series');
+      } else if (activeScope.live) {
+        setCurrentView('live');
+      } else {
+        setCurrentView('home');
+      }
+
       setIsDataLoaded(true);
       setIsLoggedIn(true);
       setIsM3UMode(false);
       
-      addLog('CONNECTION SECURE. CORE DATA SYNCED.');
+      addLog('CONNECTION SECURE. TARGET CONTENT SYNCED.');
       await finalizeLoading();
     } catch (err: any) {
       addLog(`ERR: CONNECTION_REJECTED - ${err.message}`);
       setError('Invalid credentials or Server Unreachable');
       setLoading(false);
     }
-  }, [auth, exportAuth, addLog]);
+  }, [auth, exportAuth, addLog, syncScope]);
 
   const toggleSelection = (s: any) => {
     const id = s.series_id || s.stream_id;
@@ -542,8 +631,10 @@ export default function App() {
     setM3uPlaylist(null);
     setVodCats([]);
     setSeriesCats([]);
+    setLiveCats([]);
     setCurrentStreams([]);
     setCurrentSeries([]);
+    setCurrentLive([]);
     setAuth({ url: '', username: '', password: '' });
     localStorage.removeItem('xtream_auth_active');
     addLog('SESSION TERMINATED.');
@@ -565,6 +656,46 @@ export default function App() {
       return (timeB || 0) - (timeA || 0);
     });
   }, [currentSeries]);
+
+  // Pre-calculated category item counts for both movies and series
+  const categoryCounts = useMemo(() => {
+    const movieCounts = new Map<string, number>();
+    for (const s of currentStreams) {
+      const cid = String(s.category_id || '');
+      movieCounts.set(cid, (movieCounts.get(cid) || 0) + 1);
+    }
+
+    const seriesCounts = new Map<string, number>();
+    for (const s of currentSeries) {
+      const cid = String(s.category_id || '');
+      seriesCounts.set(cid, (seriesCounts.get(cid) || 0) + 1);
+    }
+
+    const liveCounts = new Map<string, number>();
+    for (const s of currentLive) {
+      const cid = String(s.category_id || '');
+      liveCounts.set(cid, (liveCounts.get(cid) || 0) + 1);
+    }
+
+    return {
+      movies: movieCounts,
+      series: seriesCounts,
+      live: liveCounts
+    };
+  }, [currentStreams, currentSeries, currentLive]);
+
+  const getCategoryCount = useCallback((catId: string, view: 'movies' | 'series' | 'live' = currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'movies') => {
+    if (catId === 'all') {
+      return view === 'movies' ? currentStreams.length : view === 'series' ? currentSeries.length : currentLive.length;
+    }
+    if (catId === 'recently_added') {
+      return view === 'movies' ? Math.min(100, currentStreams.length) : view === 'series' ? Math.min(50, currentSeries.length) : Math.min(100, currentLive.length);
+    }
+    const strId = String(catId);
+    if (view === 'movies') return categoryCounts.movies.get(strId) || 0;
+    if (view === 'series') return categoryCounts.series.get(strId) || 0;
+    return categoryCounts.live.get(strId) || 0;
+  }, [currentStreams.length, currentSeries.length, currentLive.length, categoryCounts, currentView]);
 
   const onCheckOnMaster = async (series: XtreamSeries) => {
     setSyncProgress({ active: true, step: 'INITIALIZING', details: 'Establishing secure link to Master Cloud...', name: series.name });
@@ -602,20 +733,22 @@ export default function App() {
   };
 
   const displayList = useMemo(() => {
-    const list = currentView === 'movies' ? currentStreams : currentSeries;
+    const list = currentView === 'movies' ? currentStreams : currentView === 'series' ? currentSeries : currentLive;
     let items = [...list];
     
     if (selectedCategory === 'recently_added') {
       if (currentView === 'movies') {
         items = recentlyAddedMovies;
-      } else {
+      } else if (currentView === 'series') {
         items = recentlyAddedSeries;
+      } else {
+        items = [...currentLive];
       }
     } else if (selectedCategory === 'all') {
       // Identity mapping for 'all' category
       items = [...list];
     } else if (selectedCategory) {
-      items = list.filter(i => i.category_id === selectedCategory);
+      items = list.filter(i => String(i.category_id) === String(selectedCategory));
       
       // Apply Sorting for other categories
       items.sort((a, b) => {
@@ -638,9 +771,25 @@ export default function App() {
       });
     }
 
-    const filtered = items.filter(i => i.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    // Support searching by name OR directly by Stream / Channel ID!
+    const query = searchQuery.trim().toLowerCase();
+    const cleanIdQuery = query.replace(/^#/, '').replace(/^id:\s*/i, '');
+    
+    // When searching by ID or keyword, search across the entire catalog (list) so any channel ID is instantly found
+    const sourceList = query ? list : items;
+
+    const filtered = sourceList.filter(i => {
+      if (!query) return true;
+      const itemIdStr = String(('stream_id' in i ? i.stream_id : ('series_id' in i ? (i as any).series_id : (i as any).id)) || '');
+      // Match exact, starts-with, or contains ID
+      if (cleanIdQuery && (itemIdStr === cleanIdQuery || itemIdStr.startsWith(cleanIdQuery) || itemIdStr.includes(cleanIdQuery))) {
+        return true;
+      }
+      return i.name.toLowerCase().includes(query);
+    });
+
     return filtered.slice(0, renderLimit);
-  }, [currentStreams, currentSeries, currentView, searchQuery, renderLimit, selectedCategory, recentlyAddedMovies, recentlyAddedSeries, sortBy]);
+  }, [currentStreams, currentSeries, currentLive, currentView, searchQuery, renderLimit, selectedCategory, recentlyAddedMovies, recentlyAddedSeries, sortBy]);
 
   const [categorySelection, setCategorySelection] = useState<{ id: string, name: string } | null>(null);
 
@@ -651,10 +800,15 @@ export default function App() {
     
     try {
       const items = selectedCategory === 'recently_added' 
-        ? (currentView === 'movies' ? recentlyAddedMovies : recentlyAddedSeries) 
+        ? (currentView === 'movies' ? recentlyAddedMovies : currentView === 'series' ? recentlyAddedSeries : currentLive) 
         : (selectedCategory === 'all' 
-          ? (currentView === 'movies' ? currentStreams : currentSeries)
-          : (currentView === 'movies' ? currentStreams.filter(s => s.category_id === catId) : currentSeries.filter(s => s.category_id === catId))
+          ? (currentView === 'movies' ? currentStreams : currentView === 'series' ? currentSeries : currentLive)
+          : (currentView === 'movies' 
+              ? currentStreams.filter(s => s.category_id === catId) 
+              : currentView === 'series'
+                ? currentSeries.filter(s => s.category_id === catId)
+                : currentLive.filter(s => s.category_id === catId)
+            )
         );
       
       let m3u = "";
@@ -671,6 +825,8 @@ export default function App() {
         if (currentView === 'series' && items.length > 0) {
           addLog(`PREPARING_SERIES_METADATA [${items.length} SHOWS] ${resolveDirectSource ? '[RESOLVING DIRECT CDN SOURCES]' : ''}...`);
           m3u = await xtream.getBatchSeriesEpisodes(items as XtreamSeries[], resolveDirectSource);
+        } else if (currentView === 'live') {
+          m3u = await xtream.generateCategoryM3U(items, 'live', resolveDirectSource);
         } else {
           m3u = await xtream.generateCategoryM3U(items, 'movie', resolveDirectSource);
         }
@@ -709,6 +865,11 @@ export default function App() {
     { category_id: 'recently_added', category_name: '★ RECENTLY ADDED 50' },
     ...seriesCats
   ], [seriesCats]);
+
+  const augmentedLiveCats = useMemo(() => [
+    { category_id: 'all', category_name: '★ ALL LIVE CHANNELS' },
+    ...liveCats
+  ], [liveCats]);
 
   if (!isLoggedIn) {
     return (
@@ -879,6 +1040,71 @@ export default function App() {
                       />
                     </div>
 
+                    {/* Content Extraction Scope: 3 Columns (Movies, Web Series, Live TV) */}
+                    <div className="space-y-2 pt-2 border-t border-[#00FF00]/10">
+                      <div className="flex items-center justify-between px-1">
+                        <label className="text-[10px] font-mono font-black uppercase text-[#00FF00] tracking-wider flex items-center gap-1.5">
+                          <Filter className="w-3 h-3 text-[#00FF00]" />
+                          <span>CHOOSE EXTRACTION DATA:</span>
+                        </label>
+                        <span className="text-[8px] font-mono opacity-50 uppercase text-white">SELECT 1 OR ALL 3</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {/* Column 1: Movies */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, movies: !prev.movies }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.movies
+                              ? 'bg-[#00FF00]/15 border-[#00FF00] text-[#00FF00] shadow-[0_0_12px_rgba(0,255,0,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Film className={`w-5 h-5 mb-1.5 ${syncScope.movies ? 'text-[#00FF00]' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">MOVIES</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.movies ? 'bg-[#00FF00] text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.movies ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+
+                        {/* Column 2: Web Series */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, series: !prev.series }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.series
+                              ? 'bg-blue-500/15 border-blue-400 text-blue-400 shadow-[0_0_12px_rgba(59,130,246,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Tv className={`w-5 h-5 mb-1.5 ${syncScope.series ? 'text-blue-400' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">WEB SERIES</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.series ? 'bg-blue-400 text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.series ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+
+                        {/* Column 3: Live TV */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, live: !prev.live }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.live
+                              ? 'bg-yellow-400/15 border-yellow-400 text-yellow-400 shadow-[0_0_12px_rgba(250,204,21,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Radio className={`w-5 h-5 mb-1.5 ${syncScope.live ? 'text-yellow-400' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">LIVE TV</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.live ? 'bg-yellow-400 text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.live ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+                      </div>
+                      {!syncScope.movies && !syncScope.series && !syncScope.live && (
+                        <p className="text-[8px] font-mono text-yellow-400 text-center uppercase animate-pulse">
+                          * Please mark at least 1 column to extract data
+                        </p>
+                      )}
+                    </div>
+
                     {/* Direct Source Toggle Option */}
                     <div className="p-3 bg-black/80 border border-[#00FF00]/30 rounded flex items-center justify-between gap-3 cursor-pointer hover:border-[#00FF00] transition-all" onClick={() => setResolveDirectSource(!resolveDirectSource)}>
                       <div className="flex flex-col gap-0.5">
@@ -960,6 +1186,71 @@ export default function App() {
                         className="w-full bg-black/60 border border-yellow-500/20 p-3 text-xs outline-none focus:border-yellow-500 transition-all"
                         required
                       />
+                    </div>
+
+                    {/* Content Extraction Scope: 3 Columns (Movies, Web Series, Live TV) */}
+                    <div className="space-y-2 pt-2 border-t border-[#00FF00]/10">
+                      <div className="flex items-center justify-between px-1">
+                        <label className="text-[10px] font-mono font-black uppercase text-[#00FF00] tracking-wider flex items-center gap-1.5">
+                          <Filter className="w-3 h-3 text-[#00FF00]" />
+                          <span>CHOOSE EXTRACTION DATA:</span>
+                        </label>
+                        <span className="text-[8px] font-mono opacity-50 uppercase text-white">SELECT 1 OR ALL 3</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {/* Column 1: Movies */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, movies: !prev.movies }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.movies
+                              ? 'bg-[#00FF00]/15 border-[#00FF00] text-[#00FF00] shadow-[0_0_12px_rgba(0,255,0,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Film className={`w-5 h-5 mb-1.5 ${syncScope.movies ? 'text-[#00FF00]' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">MOVIES</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.movies ? 'bg-[#00FF00] text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.movies ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+
+                        {/* Column 2: Web Series */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, series: !prev.series }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.series
+                              ? 'bg-blue-500/15 border-blue-400 text-blue-400 shadow-[0_0_12px_rgba(59,130,246,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Tv className={`w-5 h-5 mb-1.5 ${syncScope.series ? 'text-blue-400' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">WEB SERIES</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.series ? 'bg-blue-400 text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.series ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+
+                        {/* Column 3: Live TV */}
+                        <div
+                          onClick={() => setSyncScope(prev => ({ ...prev, live: !prev.live }))}
+                          className={`p-3 border rounded-lg flex flex-col items-center justify-center text-center cursor-pointer transition-all select-none ${
+                            syncScope.live
+                              ? 'bg-yellow-400/15 border-yellow-400 text-yellow-400 shadow-[0_0_12px_rgba(250,204,21,0.25)] font-black'
+                              : 'bg-black/50 border-white/10 opacity-50 hover:opacity-100 hover:border-white/30 text-white'
+                          }`}
+                        >
+                          <Radio className={`w-5 h-5 mb-1.5 ${syncScope.live ? 'text-yellow-400' : 'text-white/60'}`} />
+                          <span className="text-[10px] font-mono uppercase font-black tracking-wider leading-tight">LIVE TV</span>
+                          <span className={`text-[7.5px] font-mono mt-1 px-1.5 py-0.5 rounded ${syncScope.live ? 'bg-yellow-400 text-black font-black' : 'bg-white/10 text-white/50'}`}>
+                            {syncScope.live ? 'MARKED' : 'SKIP'}
+                          </span>
+                        </div>
+                      </div>
+                      {!syncScope.movies && !syncScope.series && !syncScope.live && (
+                        <p className="text-[8px] font-mono text-yellow-400 text-center uppercase animate-pulse">
+                          * Please mark at least 1 column to extract data
+                        </p>
+                      )}
                     </div>
 
                     {/* Direct Source Toggle Option */}
@@ -1213,6 +1504,12 @@ export default function App() {
               active={currentView === 'series'} 
               onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
             />
+            <SidebarBtn 
+              icon={<Radio className="text-yellow-400" />} 
+              label="Live TV Archive" 
+              active={currentView === 'live'} 
+              onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
+            />
 
             <SidebarBtn 
               icon={<Clock className="text-yellow-400" />} 
@@ -1244,22 +1541,35 @@ export default function App() {
             </div>
 
             <div className="flex-1 overflow-y-auto px-4 space-y-1 custom-scrollbar">
-              {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).map(cat => (
-                <button
-                  key={cat.category_id}
-                  onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
-                  className={`w-full text-left text-[10px] p-2 hover:bg-[#00FF00]/5 transition-all truncate uppercase flex items-center justify-between gap-1.5 group ${
-                    selectedCategory === cat.category_id ? 'bg-[#00FF00] text-black font-bold' : 'opacity-60'
-                  }`}
-                >
-                  <span className="truncate">&gt; {cat.category_name}</span>
-                  <span className={`text-[8px] font-mono px-1 py-0.2 rounded border flex-shrink-0 ${
-                    selectedCategory === cat.category_id ? 'border-black text-black bg-black/10' : 'border-[#00FF00]/30 text-[#00FF00] bg-black/60'
-                  }`}>
-                    ID:{cat.category_id}
-                  </span>
-                </button>
-              ))}
+              {(currentView === 'movies' ? augmentedVodCats : currentView === 'series' ? augmentedSeriesCats : augmentedLiveCats).map(cat => {
+                const count = getCategoryCount(cat.category_id, currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live');
+                const itemLabel = currentView === 'movies' ? (count === 1 ? 'MOV' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (count === 1 ? 'CH' : 'CHANNELS');
+                const isSelected = selectedCategory === cat.category_id;
+
+                return (
+                  <button
+                    key={cat.category_id}
+                    onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
+                    className={`w-full text-left text-[10px] p-2 hover:bg-[#00FF00]/5 transition-all truncate uppercase flex items-center justify-between gap-1.5 group ${
+                      isSelected ? 'bg-[#00FF00] text-black font-bold' : 'opacity-60'
+                    }`}
+                  >
+                    <span className="truncate">&gt; {cat.category_name}</span>
+                    <div className="flex flex-col items-end flex-shrink-0">
+                      <span className={`text-[8px] font-mono px-1 py-0.2 rounded border ${
+                        isSelected ? 'border-black text-black bg-black/10' : 'border-[#00FF00]/30 text-[#00FF00] bg-black/60'
+                      }`}>
+                        ID:{cat.category_id}
+                      </span>
+                      <span className={`text-[7px] font-mono mt-0.5 font-bold ${
+                        isSelected ? 'text-black font-black' : 'text-[#00FF00]/80'
+                      }`}>
+                        {count.toLocaleString()} {itemLabel}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1288,20 +1598,31 @@ export default function App() {
                </div>
 
                <div className="flex-1 overflow-y-auto space-y-2 custom-scrollbar">
-                 {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).map(cat => (
-                    <button
-                      key={cat.category_id}
-                      onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
-                      className={`w-full text-left text-[11px] p-3 border transition-all truncate uppercase flex items-center justify-between gap-2 ${
-                        selectedCategory === cat.category_id ? 'border-[#00FF00] bg-[#00FF00]/10 text-[#00FF00] font-bold' : 'border-[#00FF00]/10 opacity-60'
-                      }`}
-                    >
-                      <span className="truncate">{cat.category_name}</span>
-                      <span className="text-[9px] font-mono px-2 py-0.5 bg-black/80 text-[#00FF00] border border-[#00FF00]/50 rounded flex-shrink-0">
-                        ID: {cat.category_id}
-                      </span>
-                    </button>
-                 ))}
+                 {(currentView === 'movies' ? augmentedVodCats : currentView === 'series' ? augmentedSeriesCats : augmentedLiveCats).map(cat => {
+                   const count = getCategoryCount(cat.category_id, currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live');
+                   const itemLabel = currentView === 'movies' ? (count === 1 ? 'MOVIE' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (count === 1 ? 'CHANNEL' : 'CHANNELS');
+                   const isSelected = selectedCategory === cat.category_id;
+
+                   return (
+                     <button
+                       key={cat.category_id}
+                       onClick={() => setCategorySelection({ id: cat.category_id, name: cat.category_name })}
+                       className={`w-full text-left text-[11px] p-3 border transition-all truncate uppercase flex items-center justify-between gap-2 ${
+                         isSelected ? 'border-[#00FF00] bg-[#00FF00]/10 text-[#00FF00] font-bold' : 'border-[#00FF00]/10 opacity-60'
+                       }`}
+                     >
+                       <span className="truncate">{cat.category_name}</span>
+                       <div className="flex flex-col items-end flex-shrink-0">
+                         <span className="text-[9px] font-mono px-2 py-0.5 bg-black/80 text-[#00FF00] border border-[#00FF00]/50 rounded flex-shrink-0">
+                           ID: {cat.category_id}
+                         </span>
+                         <span className="text-[8px] font-mono mt-1 text-[#00FF00]/90 font-bold">
+                           {count.toLocaleString()} {itemLabel}
+                         </span>
+                       </div>
+                     </button>
+                   );
+                 })}
                </div>
             </motion.div>
           )}
@@ -1497,6 +1818,49 @@ export default function App() {
                           ))}
                         </div>
                       </div>
+
+                      {/* Live TV Channels Overview Section */}
+                      {currentLive.length > 0 && (
+                        <div className="space-y-6">
+                          <header className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#00FF00]/20 pb-4 gap-3 text-yellow-400">
+                            <div className="flex items-center gap-3">
+                              <Radio className="w-5 h-5 lg:w-6 lg:h-6" />
+                              <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Live TV Broadcast Channels ({currentLive.length.toLocaleString()})</h3>
+                            </div>
+                            <div className="flex items-center gap-2.5">
+                              <button 
+                                onClick={() => {
+                                  setCurrentView('live');
+                                  setSelectedCategory('all');
+                                }} 
+                                className="text-[8px] lg:text-[10px] uppercase font-bold opacity-70 hover:opacity-100 flex items-center gap-1.5 border border-yellow-400/40 px-2 py-1 text-yellow-400"
+                              >
+                                Full Live TV Archive <ChevronRight className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </header>
+                          <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 lg:gap-4">
+                            {currentLive.slice(0, 100).map(item => (
+                              <React.Fragment key={item.stream_id}>
+                                <ContentCard 
+                                  item={item} 
+                                  type="live" 
+                                  xtream={xtream!} 
+                                  addLog={addLog} 
+                                  categories={liveCats}
+                                  episodeRegistry={episodeRegistry}
+                                  setEpisodeRegistry={setEpisodeRegistry}
+                                  iconRegistry={iconRegistry}
+                                  setIconRegistry={setIconRegistry}
+                                  onSelectDetail={(item, type) => setSelectedMediaDetail({ item, type })}
+                                  isM3UMode={isM3UMode}
+                                  resolveDirectSource={resolveDirectSource}
+                                />
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-6 lg:space-y-8">
@@ -1505,7 +1869,7 @@ export default function App() {
                           <header className="flex flex-col md:flex-row md:items-center justify-between border-b border-[#00FF00]/20 pb-4 gap-4">
                             <h3 className="text-lg lg:text-2xl font-black uppercase italic tracking-tight glow-text flex items-center gap-4">
                               <Database className="w-5 h-5 lg:w-6 lg:h-6" />
-                              Select {currentView === 'movies' ? 'Movie' : 'Series'} Category
+                              Select {currentView === 'movies' ? 'Movie' : currentView === 'series' ? 'Series' : 'Live TV'} Category
                             </h3>
                             
                             <div className="relative hacker-border px-3 py-1 bg-black/40 flex items-center gap-2">
@@ -1520,34 +1884,55 @@ export default function App() {
                           </header>
 
                           <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 lg:gap-4">
-                            {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats)
+                            {(currentView === 'movies' ? augmentedVodCats : currentView === 'series' ? augmentedSeriesCats : augmentedLiveCats)
                               .filter(cat => cat.category_name.toLowerCase().includes(categorySearchQuery.toLowerCase()))
-                              .map(cat => (
-                                <button
-                                  key={cat.category_id}
-                                  onClick={() => {
-                                    setCategorySelection({ id: cat.category_id, name: cat.category_name });
-                                    setCategorySearchQuery(''); // Reset search when category selection is initiated
-                                  }}
-                                  className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all relative overflow-hidden pt-8 pb-5"
-                                >
-                                  {/* Category ID Badge on Top */}
-                                  <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
-                                    <span className="px-1.5 py-0.5 text-[8px] font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded shadow-sm flex items-center gap-0.5">
-                                      <Hash className="w-2 h-2 text-[#00FF00]" />
-                                      <span>ID: {cat.category_id}</span>
-                                    </span>
-                                  </div>
+                              .map(cat => {
+                                const count = getCategoryCount(cat.category_id, currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live');
+                                const itemLabel = currentView === 'movies' ? (count === 1 ? 'MOVIE' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (count === 1 ? 'CHANNEL' : 'CHANNELS');
 
-                                  {cat.category_id === 'recently_added' ? (
-                                    <Zap className="w-8 h-8 mb-3 text-yellow-500 group-hover:scale-125 transition-transform" />
-                                  ) : (
-                                    <Layers className="w-8 h-8 mb-3 opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all text-[#00FF00]" />
-                                  )}
-                                  <span className="text-[10px] font-black uppercase tracking-tight line-clamp-2 text-white group-hover:text-[#00FF00] transition-colors">{cat.category_name}</span>
-                                  <span className="mt-1 text-[8px] font-mono font-bold text-[#00FF00]/70">#ID_{cat.category_id}</span>
-                                </button>
-                            ))}
+                                return (
+                                  <button
+                                    key={cat.category_id}
+                                    onClick={() => {
+                                      setCategorySelection({ id: cat.category_id, name: cat.category_name });
+                                      setCategorySearchQuery(''); // Reset search when category selection is initiated
+                                    }}
+                                    className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all relative overflow-hidden pt-8 pb-5"
+                                  >
+                                    {/* Category ID Badge on Top */}
+                                    <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
+                                      <span className="px-1.5 py-0.5 text-[8px] font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded shadow-sm flex items-center gap-0.5">
+                                        <Hash className="w-2 h-2 text-[#00FF00]" />
+                                        <span>ID: {cat.category_id}</span>
+                                      </span>
+                                    </div>
+
+                                    {/* Quantity Badge on Top Right */}
+                                    <div className="absolute top-2 right-2 z-10">
+                                      <span className="px-1.5 py-0.5 text-[7.5px] font-mono font-black text-black bg-[#00FF00] rounded shadow-sm">
+                                        {count.toLocaleString()} {currentView === 'movies' ? 'MOV' : currentView === 'series' ? 'SER' : 'LIVE'}
+                                      </span>
+                                    </div>
+
+                                    {cat.category_id === 'recently_added' ? (
+                                      <Zap className="w-8 h-8 mb-3 text-yellow-500 group-hover:scale-125 transition-transform" />
+                                    ) : currentView === 'live' ? (
+                                      <Radio className="w-8 h-8 mb-3 text-yellow-400 group-hover:scale-110 transition-transform" />
+                                    ) : (
+                                      <Layers className="w-8 h-8 mb-3 opacity-40 group-hover:opacity-100 group-hover:scale-110 transition-all text-[#00FF00]" />
+                                    )}
+                                    <span className="text-[10px] font-black uppercase tracking-tight line-clamp-2 text-white group-hover:text-[#00FF00] transition-colors">{cat.category_name}</span>
+                                    
+                                    {/* Category ID and immediately below it: Total Quantity */}
+                                    <div className="mt-1.5 flex flex-col items-center gap-0.5 w-full">
+                                      <span className="text-[8px] font-mono font-bold text-[#00FF00]/70">#ID_{cat.category_id}</span>
+                                      <span className="mt-0.5 px-2 py-0.5 text-[9px] font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/40 rounded shadow-sm tracking-tight">
+                                        TOTAL: <span className="text-white font-bold">{count.toLocaleString()}</span> {itemLabel}
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                            })}
                           </div>
                         </div>
                       ) : (
@@ -1564,12 +1949,19 @@ export default function App() {
                               <Database className="w-5 h-5 lg:w-6 lg:h-6" />
                               <div className="flex items-center gap-2 flex-wrap">
                                 <h3 className="text-lg lg:text-2xl font-black uppercase italic tracking-tight glow-text">
-                                  {(currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).find(c => c.category_id === selectedCategory)?.category_name}
+                                  {(currentView === 'movies' ? augmentedVodCats : currentView === 'series' ? augmentedSeriesCats : augmentedLiveCats).find(c => c.category_id === selectedCategory)?.category_name}
                                 </h3>
                                 <span className="px-2 py-0.5 text-xs font-mono font-black text-[#00FF00] bg-black/90 border border-[#00FF00]/60 rounded flex items-center gap-1 shadow-sm">
                                   <Hash className="w-3 h-3 text-[#00FF00]" />
                                   <span>CATEGORY ID: {selectedCategory}</span>
                                 </span>
+                                {selectedCategory && (
+                                  <span className="px-2.5 py-0.5 text-xs font-mono font-black text-black bg-[#00FF00] rounded flex items-center gap-1 shadow-[0_0_10px_rgba(0,255,0,0.3)]">
+                                    <span>
+                                      TOTAL: {getCategoryCount(selectedCategory, currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live').toLocaleString()} {currentView === 'movies' ? (getCategoryCount(selectedCategory, 'movies') === 1 ? 'MOVIE' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (getCategoryCount(selectedCategory, 'live') === 1 ? 'CHANNEL' : 'CHANNELS')}
+                                    </span>
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 lg:gap-4">
@@ -1625,7 +2017,7 @@ export default function App() {
                                </div>
                                <button 
                                  onClick={() => {
-                                   const catName = (currentView === 'movies' ? augmentedVodCats : augmentedSeriesCats).find(c => c.category_id === selectedCategory)?.category_name || "Category";
+                                   const catName = (currentView === 'movies' ? augmentedVodCats : currentView === 'series' ? augmentedSeriesCats : augmentedLiveCats).find(c => c.category_id === selectedCategory)?.category_name || "Category";
                                    downloadFullCategory(selectedCategory!, catName);
                                  }} 
                                  className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-2 whitespace-nowrap ml-auto lg:ml-0"
@@ -1640,10 +2032,10 @@ export default function App() {
                                 <React.Fragment key={(item as any).stream_id || (item as any).series_id}>
                                   <ContentCard 
                                     item={item} 
-                                    type={currentView === 'movies' ? 'movie' : 'series'} 
+                                    type={currentView === 'movies' ? 'movie' : currentView === 'live' ? 'live' : 'series'} 
                                     xtream={xtream!} 
                                     addLog={addLog} 
-                                    categories={currentView === 'movies' ? vodCats : seriesCats}
+                                    categories={currentView === 'movies' ? vodCats : currentView === 'live' ? liveCats : seriesCats}
                                     episodeRegistry={episodeRegistry}
                                     setEpisodeRegistry={setEpisodeRegistry}
                                     iconRegistry={iconRegistry}
@@ -1706,6 +2098,12 @@ export default function App() {
            onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
          />
          <MobileNavBtn 
+           active={currentView === 'live'} 
+           icon={<Radio className="w-5 h-5 text-yellow-400" />} 
+           label="Live TV" 
+           onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
+         />
+         <MobileNavBtn 
            active={showMobileCats} 
            icon={<Filter className="w-5 h-5" />} 
            label="Filter" 
@@ -1750,6 +2148,15 @@ export default function App() {
                     <Copy className="w-3 h-3" />
                     <span>COPY_ID</span>
                   </button>
+                </div>
+                {/* Total Quantity directly below Category ID */}
+                <div className="flex items-center justify-center pt-1">
+                  <span className="px-3 py-1 text-xs font-mono font-black text-black bg-[#00FF00] rounded shadow-[0_0_12px_rgba(0,255,0,0.3)] flex items-center gap-1.5">
+                    <span>TOTAL:</span>
+                    <span>
+                      {getCategoryCount(categorySelection.id, currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live').toLocaleString()} {currentView === 'movies' ? (getCategoryCount(categorySelection.id, 'movies') === 1 ? 'MOVIE' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (getCategoryCount(categorySelection.id, 'live') === 1 ? 'CHANNEL' : 'CHANNELS')}
+                    </span>
+                  </span>
                 </div>
                 <h3 className="text-sm font-black uppercase text-[#00FF00] pt-1">Choose Action</h3>
               </div>
@@ -1796,7 +2203,8 @@ export default function App() {
             item={selectedMediaDetail.item}
             type={selectedMediaDetail.type}
             xtream={xtream}
-            categories={selectedMediaDetail.type === 'movie' ? vodCats : seriesCats}
+            categories={selectedMediaDetail.type === 'movie' ? vodCats : selectedMediaDetail.type === 'series' ? seriesCats : liveCats}
+            categoryItemCount={getCategoryCount(selectedMediaDetail.item.category_id, selectedMediaDetail.type === 'movie' ? 'movies' : selectedMediaDetail.type === 'series' ? 'series' : 'live')}
             addLog={addLog}
             onClose={() => setSelectedMediaDetail(null)}
             onOpenSeries={(s) => {
@@ -1824,11 +2232,11 @@ export default function App() {
         {showMergerModal && (
           <BulkExporterModal
             selectedItems={Array.from(selectedSeries.values())}
-            type={currentView === 'movies' ? 'movie' : 'series'}
+            type={currentView === 'movies' ? 'movie' : currentView === 'live' ? 'live' : 'series'}
             xtream={xtream!}
             episodeRegistry={episodeRegistry}
             iconRegistry={iconRegistry}
-            categories={currentView === 'movies' ? vodCats : seriesCats}
+            categories={currentView === 'movies' ? vodCats : currentView === 'live' ? liveCats : seriesCats}
             onClose={() => setShowMergerModal(false)}
             addLog={addLog}
             onComplete={() => {
@@ -2300,7 +2708,7 @@ const BulkExporterModal = ({
   onComplete 
 }: { 
   selectedItems: (any)[], 
-  type: 'movie' | 'series',
+  type: 'movie' | 'series' | 'live',
   xtream: XtreamService, 
   episodeRegistry: Map<number, number>,
   iconRegistry: Map<number, string>,
@@ -2362,9 +2770,10 @@ const BulkExporterModal = ({
             const partNum = i + 1;
             addLog(`POSTER_FRAME: GENERATING PART ${partNum}/${totalChunks} (${chunk.length} ITEMS)...`);
             
+            const posterType: 'movie' | 'series' = type === 'series' ? 'series' : 'movie';
             const dataUrl = await PosterGenerator.generateCollage(
               chunk, 
-              type, 
+              posterType, 
               (msg) => addLog(`[PART ${partNum}] ${msg}`),
               undefined,
               undefined,
@@ -2391,7 +2800,8 @@ const BulkExporterModal = ({
           addLog(`POSTER_FRAME: ZIP FILE [${zipFileName}] DOWNLOAD SUCCESSFULLY TRIGGERED.`);
         } else {
           addLog("POSTER_FRAME: GENERATING LUXURY COLLAGE (GROUPED VARIANTS)...");
-          const dataUrl = await PosterGenerator.generateCollage(sequencedEnrichedItems, type, (msg) => addLog(msg));
+          const posterType: 'movie' | 'series' = type === 'series' ? 'series' : 'movie';
+          const dataUrl = await PosterGenerator.generateCollage(sequencedEnrichedItems, posterType, (msg) => addLog(msg));
           const a = document.createElement('a');
           a.href = dataUrl;
           const fileName = `${selectedItems[0].name.replace(/\s+/g, '_')}_POSTER_FRAME.jpg`;
@@ -2403,12 +2813,15 @@ const BulkExporterModal = ({
         return;
       }
 
-      if (type === 'movie') {
-        // Simple Movie M3U Export
+      if (type === 'movie' || type === 'live') {
+        // Simple Movie / Live TV M3U Export
         let m3u = "#EXTM3U\r\n";
-        selectedItems.forEach(movie => {
-          const url = xtream.generateM3ULink(movie.stream_id, movie.container_extension || 'mp4', 'movie');
-          m3u += `#EXTINF:-1 tvg-id="" tvg-name="${movie.name}" tvg-logo="${movie.stream_icon}" group-title="${movie.name}",${movie.name}\r\n${url}\r\n`;
+        selectedItems.forEach(item => {
+          const streamId = item.stream_id || item.id;
+          const ext = item.container_extension || (type === 'live' ? 'ts' : 'mp4');
+          const url = xtream.generateM3ULink(streamId, ext, type);
+          const icon = item.stream_icon || item.icon || '';
+          m3u += `#EXTINF:-1 tvg-id="" tvg-name="${item.name}" tvg-logo="${icon}" group-title="${item.name}",${item.name}\r\n${url}\r\n`;
         });
 
         if (mode === 'download') {
@@ -2422,7 +2835,7 @@ const BulkExporterModal = ({
           a.click();
           URL.revokeObjectURL(url);
         } else {
-          openM3UTextInTab(m3u, `${selectedItems[0].name} + ${selectedItems.length - 1} OTHER MOVIES`);
+          openM3UTextInTab(m3u, `${selectedItems[0].name} + ${selectedItems.length - 1} OTHER ${type === 'live' ? 'CHANNELS' : 'MOVIES'}`);
         }
       } else {
         const merger = new MergerService(xtream);
@@ -3094,10 +3507,11 @@ const MediaDetailPageModal = ({
   onOpenSeries,
   onCheckOnMaster,
   resolveDirectSource,
-  isM3UMode
+  isM3UMode,
+  categoryItemCount
 }: {
   item: XtreamStream | XtreamSeries,
-  type: 'movie' | 'series',
+  type: 'movie' | 'series' | 'live',
   xtream: XtreamService | null,
   categories: XtreamCategory[],
   addLog: (m: string) => void,
@@ -3105,7 +3519,8 @@ const MediaDetailPageModal = ({
   onOpenSeries?: (s: XtreamSeries) => void,
   onCheckOnMaster?: (s: XtreamSeries) => void,
   resolveDirectSource?: boolean,
-  isM3UMode?: boolean
+  isM3UMode?: boolean,
+  categoryItemCount?: number
 }) => {
   const [copiedId, setCopiedId] = useState(false);
   const [copiedName, setCopiedName] = useState(false);
@@ -3288,7 +3703,7 @@ const MediaDetailPageModal = ({
 
         <div className="text-right">
           <span className="text-[10px] sm:text-xs font-mono font-black text-[#00FF00] tracking-widest block uppercase">
-            {type === 'series' ? 'WEB SERIES DETAILS' : 'MOVIE DETAILS'}
+            {type === 'series' ? 'WEB SERIES DETAILS' : type === 'live' ? 'LIVE TV BROADCAST DETAILS' : 'MOVIE DETAILS'}
           </span>
           <span className="text-[8px] font-mono opacity-50 block text-white uppercase">NEURAL_EXTRACTOR</span>
         </div>
@@ -3306,9 +3721,16 @@ const MediaDetailPageModal = ({
           <span className="text-base sm:text-2xl font-black uppercase text-white tracking-wider glow-text">
             {categoryName}
           </span>
-          <span className="px-3 py-1 text-xs font-mono font-black bg-black text-[#00FF00] border border-[#00FF00]/60 rounded-md shadow-sm">
-            ID: #{categoryId}
-          </span>
+          <div className="flex items-center gap-2 flex-wrap justify-center">
+            <span className="px-3 py-1 text-xs font-mono font-black bg-black text-[#00FF00] border border-[#00FF00]/60 rounded-md shadow-sm">
+              ID: #{categoryId}
+            </span>
+            {categoryItemCount !== undefined && (
+              <span className="px-3 py-1 text-xs font-mono font-black bg-[#00FF00] text-black rounded-md shadow-sm">
+                TOTAL: {categoryItemCount.toLocaleString()} {type === 'movie' ? (categoryItemCount === 1 ? 'MOVIE' : 'MOVIES') : type === 'series' ? 'SERIES' : (categoryItemCount === 1 ? 'CHANNEL' : 'CHANNELS')}
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Hero Section: Poster + Title + Options */}
@@ -3343,7 +3765,7 @@ const MediaDetailPageModal = ({
             <div className="space-y-3">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="px-2.5 py-1 bg-[#00FF00]/20 text-[#00FF00] border border-[#00FF00]/40 rounded text-[10px] font-mono font-black uppercase">
-                  {type === 'series' ? 'WEB SERIES' : 'MOVIE VOD'}
+                  {type === 'series' ? 'WEB SERIES' : type === 'live' ? 'LIVE TV CHANNEL' : 'MOVIE VOD'}
                 </span>
                 <span className="px-2.5 py-1 bg-white/10 text-white/90 border border-white/20 rounded text-[10px] font-mono font-bold uppercase">
                   ID: #{id}
@@ -3520,7 +3942,7 @@ const ContentCard = ({
   resolveDirectSource
 }: { 
   item: XtreamStream | XtreamSeries, 
-  type: 'movie' | 'series', 
+  type: 'movie' | 'series' | 'live', 
   xtream: XtreamService | null, 
   addLog: (m: string) => void, 
   categories: XtreamCategory[], 
@@ -3530,7 +3952,7 @@ const ContentCard = ({
   setIconRegistry?: React.Dispatch<React.SetStateAction<Map<number, string>>>,
   onOpenSeries?: (s: XtreamSeries) => void,
   onCheckOnMaster?: (s: XtreamSeries) => void,
-  onSelectDetail?: (item: XtreamStream | XtreamSeries, type: 'movie' | 'series') => void,
+  onSelectDetail?: (item: XtreamStream | XtreamSeries, type: 'movie' | 'series' | 'live') => void,
   isM3UMode?: boolean,
   isSelectionMode?: boolean,
   isSelected?: boolean,

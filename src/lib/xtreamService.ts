@@ -47,6 +47,22 @@ export class XtreamService {
     return this.fetchAction('get_live_categories');
   }
 
+  async getLiveCategories(): Promise<XtreamCategory[]> {
+    return this.fetchAction<XtreamCategory[]>('get_live_categories');
+  }
+
+  async getLiveStreams(categoryId?: string): Promise<XtreamStream[]> {
+    const streams = await this.fetchAction<XtreamStream[]>('get_live_streams', categoryId ? { category_id: categoryId } : {});
+    if (Array.isArray(streams)) {
+      return streams.map(s => ({
+        ...s,
+        stream_type: 'live',
+        stream_icon: normalizeImageUrl(s.stream_icon, this.auth.url)
+      }));
+    }
+    return streams;
+  }
+
   async getVodCategories(): Promise<XtreamCategory[]> {
     return this.fetchAction<XtreamCategory[]>('get_vod_categories');
   }
@@ -144,11 +160,11 @@ export class XtreamService {
     return this.forceHttp(url, isUsingAdminExport);
   }
 
-  async generateCategoryM3U(items: (XtreamStream | XtreamSeries)[], type: 'movie' | 'series', resolveDirect: boolean = false): Promise<string> {
+  async generateCategoryM3U(items: (XtreamStream | XtreamSeries)[], type: 'movie' | 'series' | 'live', resolveDirect: boolean = false): Promise<string> {
     let m3u = "#EXTM3U\r\n";
     const rawUrls = items.map(item => {
       const id = 'stream_id' in item ? item.stream_id : item.series_id;
-      const ext = 'container_extension' in item ? item.container_extension : 'mp4';
+      const ext = 'container_extension' in item ? item.container_extension : (type === 'live' ? 'ts' : 'mp4');
       return this.generateM3ULink(id, ext, type);
     });
 

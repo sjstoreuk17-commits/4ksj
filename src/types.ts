@@ -43,6 +43,22 @@ export interface XtreamStream {
   container_extension: string;
   custom_sid: string;
   direct_source: string;
+  epg_channel_id?: string;
+  tv_archive?: number;
+}
+
+export interface XtreamLiveStream {
+  num: number;
+  name: string;
+  stream_type: string;
+  stream_id: string | number;
+  stream_icon: string;
+  epg_channel_id?: string;
+  added?: string;
+  category_id: string;
+  custom_sid?: string;
+  tv_archive?: number;
+  direct_source?: string;
 }
 
 export interface XtreamSeries {
