@@ -7,6 +7,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { inspectRedirectChain } from './api/_resolver.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -176,6 +177,36 @@ app.post('/api/resolve-direct-batch', async (req, res) => {
   }
 
   res.json({ resolvedUrls: results });
+});
+
+// Single URL Multi-Hop Redirect Chain Inspector Route
+app.get('/api/inspect-redirects', async (req, res) => {
+  const targetUrl = req.query.url as string;
+  if (!targetUrl) {
+    return res.status(400).json({ error: 'Missing url parameter' });
+  }
+  const result = await inspectRedirectChain(targetUrl);
+  res.json(result);
+});
+
+// Batch Multi-Hop Redirect Chain Inspector Route
+app.post('/api/inspect-redirects-batch', async (req, res) => {
+  const { urls } = req.body;
+  if (!Array.isArray(urls)) {
+    return res.status(400).json({ error: 'urls must be an array' });
+  }
+
+  console.log(`[INSPECT_BATCH] Inspecting redirect chains for ${urls.length} URLs...`);
+
+  const results = [];
+  const chunkSize = 5;
+  for (let i = 0; i < urls.length; i += chunkSize) {
+    const chunk = urls.slice(i, i + chunkSize);
+    const chunkResults = await Promise.all(chunk.map((u: string) => inspectRedirectChain(u)));
+    results.push(...chunkResults);
+  }
+
+  res.json({ results });
 });
 
 // Image Proxy Route to safely proxy and cache external IPTV posters

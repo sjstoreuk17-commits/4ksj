@@ -58,7 +58,8 @@ import {
   ArrowLeft,
   Folder,
   Type,
-  Hash
+  Hash,
+  GitBranch
 } from 'lucide-react';
 import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
@@ -75,6 +76,7 @@ import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, getDocs, query, wh
 
 import { HackingLoader } from './components/HackingLoader';
 import { RecentPosterModal } from './components/RecentPosterModal';
+import { LiveCenterScannerModal } from './components/LiveCenterScannerModal';
 import { sequenceItemsWithGrouping, smartChunkGroupedItems } from './lib/titleGrouping';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
@@ -160,6 +162,15 @@ export default function App() {
   const openRecentPosterGenerator = (type: 'movie' | 'series' = 'series') => {
     setRecentPosterInitialType(type);
     setShowRecentPosterModal(true);
+  };
+
+  // Live TV Center-Link Redirect Scanner State
+  const [showCenterScanner, setShowCenterScanner] = useState(false);
+  const [centerScannerCatId, setCenterScannerCatId] = useState<string | null>(null);
+
+  const openCenterScanner = (catId: string | null = null) => {
+    setCenterScannerCatId(catId);
+    setShowCenterScanner(true);
   };
 
   // Global Sync Results
@@ -1827,7 +1838,13 @@ export default function App() {
                               <Radio className="w-5 h-5 lg:w-6 lg:h-6" />
                               <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Live TV Broadcast Channels ({currentLive.length.toLocaleString()})</h3>
                             </div>
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              <button
+                                onClick={() => openCenterScanner('all')}
+                                className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black px-2.5 py-1 text-[#00FF00] transition-all"
+                              >
+                                <GitBranch className="w-3 h-3" /> Center Link Scanner
+                              </button>
                               <button 
                                 onClick={() => {
                                   setCurrentView('live');
@@ -1872,14 +1889,24 @@ export default function App() {
                               Select {currentView === 'movies' ? 'Movie' : currentView === 'series' ? 'Series' : 'Live TV'} Category
                             </h3>
                             
-                            <div className="relative hacker-border px-3 py-1 bg-black/40 flex items-center gap-2">
-                              <Filter className="w-3 h-3 opacity-40 text-[#00FF00]" />
-                              <input 
-                                value={categorySearchQuery}
-                                onChange={e => setCategorySearchQuery(e.target.value)}
-                                placeholder="FILTER_CATEGORIES..."
-                                className="bg-transparent border-none outline-none text-[9px] lg:text-[10px] uppercase w-full lg:w-48 text-[#00FF00]"
-                              />
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              {currentView === 'live' && (
+                                <button
+                                  onClick={() => openCenterScanner('all')}
+                                  className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
+                                >
+                                  <GitBranch className="w-3.5 h-3.5" /> CENTER_LINK_SCANNER
+                                </button>
+                              )}
+                              <div className="relative hacker-border px-3 py-1 bg-black/40 flex items-center gap-2">
+                                <Filter className="w-3 h-3 opacity-40 text-[#00FF00]" />
+                                <input 
+                                  value={categorySearchQuery}
+                                  onChange={e => setCategorySearchQuery(e.target.value)}
+                                  placeholder="FILTER_CATEGORIES..."
+                                  className="bg-transparent border-none outline-none text-[9px] lg:text-[10px] uppercase w-full lg:w-48 text-[#00FF00]"
+                                />
+                              </div>
                             </div>
                           </header>
 
@@ -1891,13 +1918,22 @@ export default function App() {
                                 const itemLabel = currentView === 'movies' ? (count === 1 ? 'MOVIE' : 'MOVIES') : currentView === 'series' ? 'SERIES' : (count === 1 ? 'CHANNEL' : 'CHANNELS');
 
                                 return (
-                                  <button
+                                  <div
                                     key={cat.category_id}
+                                    role="button"
+                                    tabIndex={0}
                                     onClick={() => {
                                       setCategorySelection({ id: cat.category_id, name: cat.category_name });
                                       setCategorySearchQuery(''); // Reset search when category selection is initiated
                                     }}
-                                    className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all relative overflow-hidden pt-8 pb-5"
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        setCategorySelection({ id: cat.category_id, name: cat.category_name });
+                                        setCategorySearchQuery('');
+                                      }
+                                    }}
+                                    className="hacker-border bg-black/40 hover:bg-[#00FF00]/10 p-6 flex flex-col items-center justify-center text-center group transition-all relative overflow-hidden pt-8 pb-5 cursor-pointer"
                                   >
                                     {/* Category ID Badge on Top */}
                                     <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
@@ -1930,7 +1966,23 @@ export default function App() {
                                         TOTAL: <span className="text-white font-bold">{count.toLocaleString()}</span> {itemLabel}
                                       </span>
                                     </div>
-                                  </button>
+
+                                    {/* Direct Single-Category Scan Action for Live TV */}
+                                    {currentView === 'live' && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openCenterScanner(cat.category_id);
+                                        }}
+                                        className="mt-2.5 w-full py-1 px-2 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] text-[#00FF00] hover:text-black rounded text-[8.5px] font-mono font-black uppercase flex items-center justify-center gap-1 transition-all"
+                                        title={`Scan ${cat.category_name} for shifted center links`}
+                                      >
+                                        <GitBranch className="w-2.5 h-2.5" />
+                                        <span>{cat.category_id === 'all' ? 'SCAN ALL LIVE' : 'SCAN CATEGORY'}</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 );
                             })}
                           </div>
@@ -1965,14 +2017,25 @@ export default function App() {
                               </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 lg:gap-4">
-                              <button
-                                id="cat-hourly-poster-btn"
-                                onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
-                                className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-yellow-400/50 text-yellow-400 hover:bg-yellow-400 hover:text-black whitespace-nowrap shadow-[0_0_10px_rgba(250,204,21,0.15)]"
-                                title="Open Hourly Poster Machine (Last 24h, 48h, etc.)"
-                              >
-                                <Clock className="w-3 h-3 text-yellow-400 animate-pulse" /> HOURLY_POSTERS
-                              </button>
+                              {currentView === 'live' ? (
+                                <button
+                                  id="cat-center-scanner-btn"
+                                  onClick={() => openCenterScanner(selectedCategory)}
+                                  className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
+                                  title="Scan this category or all Live TV channels for shifted center links"
+                                >
+                                  <GitBranch className="w-3 h-3" /> {selectedCategory === 'all' ? 'SCAN_ALL_LIVE_TV' : 'SCAN_THIS_CATEGORY'}
+                                </button>
+                              ) : (
+                                <button
+                                  id="cat-hourly-poster-btn"
+                                  onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
+                                  className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-yellow-400/50 text-yellow-400 hover:bg-yellow-400 hover:text-black whitespace-nowrap shadow-[0_0_10px_rgba(250,204,21,0.15)]"
+                                  title="Open Hourly Poster Machine (Last 24h, 48h, etc.)"
+                                >
+                                  <Clock className="w-3 h-3 text-yellow-400 animate-pulse" /> HOURLY_POSTERS
+                                </button>
+                              )}
                               {(currentView === 'series' || currentView === 'movies') && selectedCategory && (
                                   <button 
                                     onClick={() => {
@@ -2273,6 +2336,20 @@ export default function App() {
             addLog={addLog}
             iconRegistry={iconRegistry}
             initialType={recentPosterInitialType}
+          />
+        )}
+        {showCenterScanner && (
+          <LiveCenterScannerModal
+            isOpen={showCenterScanner}
+            onClose={() => setShowCenterScanner(false)}
+            channels={currentLive}
+            categories={liveCats}
+            initialCategoryId={centerScannerCatId}
+            xtream={xtream}
+            auth={auth}
+            m3uUrl={m3uUrl}
+            isM3UMode={isM3UMode}
+            addLog={addLog}
           />
         )}
       </AnimatePresence>
