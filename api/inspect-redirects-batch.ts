@@ -24,7 +24,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const results = [];
-    const chunkSize = 5;
+    const chunkSize = 20;
     for (let i = 0; i < urlsArray.length; i += chunkSize) {
       const chunk = urlsArray.slice(i, i + chunkSize);
       const chunkResults = await Promise.all(chunk.map(u => inspectRedirectChain(u)));

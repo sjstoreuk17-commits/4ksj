@@ -87,6 +87,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       : realCategories[0]?.category_id || ''
   );
   const [streamFormat, setStreamFormat] = useState<'all' | 'none' | 'm3u8' | 'ts'>('all');
+  const [scanSpeed, setScanSpeed] = useState<'turbo' | 'normal' | 'safe'>('turbo');
   const [requireCredsInCenter, setRequireCredsInCenter] = useState<boolean>(true);
   const [onlyChangedCreds, setOnlyChangedCreds] = useState<boolean>(false);
 
@@ -94,6 +95,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   const [isPaused, setIsPaused] = useState(false);
   const [scannedCount, setScannedCount] = useState(0);
   const [totalTargetCount, setTotalTargetCount] = useState(0);
+  const [scanElapsedSec, setScanElapsedSec] = useState(0);
   const [results, setResults] = useState<ScannedChannelReport[]>([]);
 
   const [activeTab, setActiveTab] = useState<'center' | 'domain_shifts' | 'same' | 'errors'>('center');
@@ -129,6 +131,15 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       abortFlagRef.current = true;
     };
   }, [isOpen, initialCategoryId, realCategories]);
+
+  // Track elapsed scan time
+  useEffect(() => {
+    if (!isScanning || isPaused) return;
+    const timer = setInterval(() => {
+      setScanElapsedSec(prev => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isScanning, isPaused]);
 
   // Count per category for dropdown display
   const categoryCountMap = useMemo(() => {
@@ -229,6 +240,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     setIsPaused(false);
     setResults([]);
     setScannedCount(0);
+    setScanElapsedSec(0);
     setTotalTargetCount(targetChannels.length);
     setSelectedDomainFilter(null);
     setActiveTab('center');
@@ -237,7 +249,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       scanScope === 'all_live'
         ? `ALL LIVE TV (${targetChannels.length} CH)`
         : `CATEGORY [${getCategoryName(selectedCatId)}] (${targetChannels.length} CH)`;
-    addLog(`CENTER_SCAN_START [${streamFormat.toUpperCase()}]: ${scopeLabel}`);
+    addLog(`CENTER_SCAN_START [${streamFormat.toUpperCase()} | ${scanSpeed.toUpperCase()}]: ${scopeLabel}`);
 
     const loginContext = {
       loginUrl: isM3UMode ? m3uUrl : auth?.url || '',
@@ -245,107 +257,128 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       password: auth?.password || ''
     };
 
-    const batchSize = streamFormat === 'all' ? 4 : 10;
+    const batchSize =
+      scanSpeed === 'turbo'
+        ? streamFormat === 'all' ? 8 : 16
+        : scanSpeed === 'normal'
+        ? streamFormat === 'all' ? 5 : 10
+        : streamFormat === 'all' ? 3 : 6;
+
+    const parallelWorkers = scanSpeed === 'turbo' ? 3 : scanSpeed === 'normal' ? 2 : 1;
+
+    const channelChunks: XtreamStream[][] = [];
+    for (let i = 0; i < targetChannels.length; i += batchSize) {
+      channelChunks.push(targetChannels.slice(i, i + batchSize));
+    }
+
+    let nextChunkIdx = 0;
     let processed = 0;
 
-    for (let i = 0; i < targetChannels.length; i += batchSize) {
-      if (abortFlagRef.current) {
-        addLog(`CENTER_SCAN_STOPPED: ${processed}/${targetChannels.length} CHANNELS SCANNED.`);
-        break;
-      }
+    const runWorker = async () => {
+      while (!abortFlagRef.current) {
+        while (pauseFlagRef.current && !abortFlagRef.current) {
+          await new Promise(r => setTimeout(r, 200));
+        }
+        if (abortFlagRef.current) break;
 
-      while (pauseFlagRef.current && !abortFlagRef.current) {
-        await new Promise(r => setTimeout(r, 250));
-      }
+        const chunkIdx = nextChunkIdx++;
+        if (chunkIdx >= channelChunks.length) break;
 
-      if (abortFlagRef.current) break;
+        const batch = channelChunks[chunkIdx];
+        const probeTasks: { chIdx: number; formatLabel: string; url: string }[] = [];
 
-      const batch = targetChannels.slice(i, i + batchSize);
-      const probeTasks: { chIdx: number; formatLabel: string; url: string }[] = [];
-
-      batch.forEach((ch, chIdx) => {
-        const variants = getChannelEntryVariants(ch);
-        variants.forEach(v => {
-          probeTasks.push({ chIdx, formatLabel: v.formatLabel, url: v.url });
-        });
-      });
-
-      const batchUrls = probeTasks.map(t => t.url);
-
-      try {
-        const inspections = await inspectRedirectChainBatch(batchUrls);
-
-        const perChannelVariants: VariantScanResult[][] = batch.map(() => []);
-        probeTasks.forEach((task, flatIdx) => {
-          const inspection = inspections[flatIdx] || {
-            originalUrl: task.url,
-            hops: [],
-            hopStatuses: [],
-            error: 'No response'
-          };
-          const analysis = analyzeCenterLink(inspection, loginContext);
-          perChannelVariants[task.chIdx].push({
-            formatLabel: task.formatLabel,
-            analysis
+        batch.forEach((ch, chIdx) => {
+          const variants = getChannelEntryVariants(ch);
+          variants.forEach(v => {
+            probeTasks.push({ chIdx, formatLabel: v.formatLabel, url: v.url });
           });
         });
 
-        const batchReports: ScannedChannelReport[] = batch.map((ch, chIdx) => {
-          const variants = perChannelVariants[chIdx];
-          const winner = pickBestVariant(variants);
-          return {
-            channel: ch,
-            categoryName: getCategoryName(ch.category_id),
-            winningFormat: winner.formatLabel,
-            analysis: winner.analysis,
-            variants
-          };
-        });
+        const batchUrls = probeTasks.map(t => t.url);
 
-        setResults(prev => [...prev, ...batchReports]);
-      } catch (err: any) {
-        const errorReports: ScannedChannelReport[] = batch.map((ch) => {
-          const variants = getChannelEntryVariants(ch);
-          const firstUrl = variants[0]?.url || '';
-          const fallbackAnalysis: CenterLinkAnalysis = {
-            originalUrl: firstUrl,
-            originalHost: '',
-            hops: [],
-            hopStatuses: [],
-            centerLink: null,
-            centerHost: null,
-            centerUsername: null,
-            centerPassword: null,
-            credsChanged: false,
-            finalUrl: firstUrl,
-            finalHost: '',
-            hasTokenFinal: false,
-            hasUserPassInCenter: false,
-            domainChanged: false,
-            status: 'error',
-            error: err?.message || 'Batch request failed'
-          };
-          return {
-            channel: ch,
-            categoryName: getCategoryName(ch.category_id),
-            winningFormat: variants[0]?.formatLabel || 'ERR',
-            analysis: fallbackAnalysis,
-            variants: variants.map(v => ({
-              formatLabel: v.formatLabel,
-              analysis: { ...fallbackAnalysis, originalUrl: v.url, finalUrl: v.url }
-            }))
-          };
-        });
-        setResults(prev => [...prev, ...errorReports]);
+        try {
+          const inspections = await inspectRedirectChainBatch(batchUrls);
+
+          const perChannelVariants: VariantScanResult[][] = batch.map(() => []);
+          probeTasks.forEach((task, flatIdx) => {
+            const inspection = inspections[flatIdx] || {
+              originalUrl: task.url,
+              hops: [],
+              hopStatuses: [],
+              error: 'No response'
+            };
+            const analysis = analyzeCenterLink(inspection, loginContext);
+            perChannelVariants[task.chIdx].push({
+              formatLabel: task.formatLabel,
+              analysis
+            });
+          });
+
+          const batchReports: ScannedChannelReport[] = batch.map((ch, chIdx) => {
+            const variants = perChannelVariants[chIdx];
+            const winner = pickBestVariant(variants);
+            return {
+              channel: ch,
+              categoryName: getCategoryName(ch.category_id),
+              winningFormat: winner.formatLabel,
+              analysis: winner.analysis,
+              variants
+            };
+          });
+
+          setResults(prev => [...prev, ...batchReports]);
+        } catch (err: any) {
+          const errorReports: ScannedChannelReport[] = batch.map((ch) => {
+            const variants = getChannelEntryVariants(ch);
+            const firstUrl = variants[0]?.url || '';
+            const fallbackAnalysis: CenterLinkAnalysis = {
+              originalUrl: firstUrl,
+              originalHost: '',
+              hops: [],
+              hopStatuses: [],
+              centerLink: null,
+              centerHost: null,
+              centerUsername: null,
+              centerPassword: null,
+              credsChanged: false,
+              finalUrl: firstUrl,
+              finalHost: '',
+              hasTokenFinal: false,
+              hasUserPassInCenter: false,
+              domainChanged: false,
+              status: 'error',
+              error: err?.message || 'Batch request failed'
+            };
+            return {
+              channel: ch,
+              categoryName: getCategoryName(ch.category_id),
+              winningFormat: variants[0]?.formatLabel || 'ERR',
+              analysis: fallbackAnalysis,
+              variants: variants.map(v => ({
+                formatLabel: v.formatLabel,
+                analysis: { ...fallbackAnalysis, originalUrl: v.url, finalUrl: v.url }
+              }))
+            };
+          });
+          setResults(prev => [...prev, ...errorReports]);
+        }
+
+        processed += batch.length;
+        setScannedCount(processed);
       }
+    };
 
-      processed += batch.length;
-      setScannedCount(processed);
-    }
+    const workers = Array.from(
+      { length: Math.min(parallelWorkers, channelChunks.length) },
+      () => runWorker()
+    );
+    await Promise.all(workers);
 
     setIsScanning(false);
     setIsPaused(false);
-    if (!abortFlagRef.current) {
+    if (abortFlagRef.current) {
+      addLog(`CENTER_SCAN_STOPPED: ${processed}/${targetChannels.length} CHANNELS SCANNED.`);
+    } else {
       addLog(`CENTER_SCAN_COMPLETE: PROCESSED ${processed} CHANNELS.`);
     }
   };
@@ -704,9 +737,47 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
             </div>
           </div>
 
-          {/* Options & Progress Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-4">
+          {/* Options, Speed Mode & Progress Bar */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[9px] font-mono font-bold text-white/60 uppercase">SPEED:</span>
+                <div className="flex border border-yellow-400/40 rounded overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setScanSpeed('turbo')}
+                    className={`px-2 py-0.5 text-[8.5px] font-mono font-black ${
+                      scanSpeed === 'turbo' ? 'bg-yellow-400 text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                    title="Fastest parallel scan (3 workers)"
+                  >
+                    TURBO
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setScanSpeed('normal')}
+                    className={`px-2 py-0.5 text-[8.5px] font-mono font-black ${
+                      scanSpeed === 'normal' ? 'bg-yellow-400 text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                  >
+                    NORMAL
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setScanSpeed('safe')}
+                    className={`px-2 py-0.5 text-[8.5px] font-mono font-black ${
+                      scanSpeed === 'safe' ? 'bg-yellow-400 text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                    title="Gentle rate for strict servers"
+                  >
+                    SAFE
+                  </button>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 cursor-pointer select-none text-[10px] font-mono text-white/80">
                 <input
                   type="checkbox"
@@ -714,7 +785,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                   onChange={e => setRequireCredsInCenter(e.target.checked)}
                   className="accent-[#00FF00] w-3.5 h-3.5"
                 />
-                <span>REQUIRE USER+PASS IN CENTER LINK (NO TOKEN)</span>
+                <span>REQUIRE USER+PASS IN CENTER LINK</span>
               </label>
 
               <label className="flex items-center gap-2 cursor-pointer select-none text-[10px] font-mono text-cyan-300">
@@ -730,10 +801,16 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
 
             {totalTargetCount > 0 && (
               <div className="flex items-center gap-3 text-[10px] font-mono">
+                <span className="text-yellow-400 font-bold">
+                  {scanElapsedSec}s
+                  {scanElapsedSec > 0 && scannedCount > 0
+                    ? ` (${(scannedCount / scanElapsedSec).toFixed(1)} CH/s)`
+                    : ''}
+                </span>
                 <span className="text-[#00FF00] font-black">
                   SCANNED: {scannedCount} / {totalTargetCount} ({progressPct}%)
                 </span>
-                <div className="w-32 sm:w-44 h-2 bg-black border border-[#00FF00]/40 rounded-full overflow-hidden">
+                <div className="w-28 sm:w-40 h-2 bg-black border border-[#00FF00]/40 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-[#00FF00] transition-all duration-300"
                     style={{ width: `${progressPct}%` }}

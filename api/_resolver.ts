@@ -96,7 +96,7 @@ function looksLikeTokenUrl(urlStr: string): boolean {
   return false;
 }
 
-export async function inspectRedirectChain(rawUrl: string, maxHops: number = 6): Promise<RedirectInspectionResult> {
+export async function inspectRedirectChain(rawUrl: string, maxHops: number = 4): Promise<RedirectInspectionResult> {
   if (!rawUrl) {
     return { originalUrl: rawUrl, hops: [], hopStatuses: [], error: 'Empty URL' };
   }
@@ -117,7 +117,8 @@ export async function inspectRedirectChain(rawUrl: string, maxHops: number = 6):
 
   const customHeaders = {
     'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
-    'Accept': '*/*'
+    'Accept': '*/*',
+    'Range': 'bytes=0-10'
   };
 
   const visited = new Set<string>([cleanUrl]);
@@ -128,7 +129,7 @@ export async function inspectRedirectChain(rawUrl: string, maxHops: number = 6):
     for (let step = 0; step < maxHops; step++) {
       const current = hops.length === 0 ? cleanUrl : hops[hops.length - 1];
 
-      // Stop before probing a tokenized edge stream URL
+      // Stop immediately before hitting a tokenized edge stream URL
       if (hops.length > 0 && looksLikeTokenUrl(current)) {
         break;
       }
@@ -136,73 +137,62 @@ export async function inspectRedirectChain(rawUrl: string, maxHops: number = 6):
       let nextLocation: string | null = null;
       let statusCode = 0;
 
-      // 1. Try HEAD with redirect: manual
+      // Single fast GET with redirect: manual (avoids double HEAD+GET latency & timeouts)
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2500);
       try {
-        const headRes = await fetch(current, {
-          method: 'HEAD',
+        const getRes = await fetch(current, {
+          method: 'GET',
           redirect: 'manual',
           headers: customHeaders,
-          signal: AbortSignal.timeout(5000)
+          signal: controller.signal
         });
-        statusCode = headRes.status;
-        const loc = headRes.headers.get('location');
-        if (headRes.status >= 300 && headRes.status < 400 && loc) {
+        clearTimeout(timeout);
+        statusCode = getRes.status;
+        const loc = getRes.headers.get('location');
+
+        if (getRes.status >= 300 && getRes.status < 400 && loc) {
           nextLocation = new URL(loc, current).toString();
-        }
-      } catch {
-        // Fallback to GET below
-      }
-
-      // 2. Fallback to GET with redirect: manual if HEAD didn't yield a redirect
-      if (!nextLocation) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-        try {
-          const getRes = await fetch(current, {
-            method: 'GET',
-            redirect: 'manual',
-            headers: { ...customHeaders, 'Range': 'bytes=0-10' },
-            signal: controller.signal
-          });
-          statusCode = getRes.status;
-          const loc = getRes.headers.get('location');
-
-          if (getRes.status >= 300 && getRes.status < 400 && loc) {
-            nextLocation = new URL(loc, current).toString();
-            try { await getRes.body?.cancel(); } catch {}
-          } else if (getRes.status === 200) {
-            // Check if response is an .m3u8 playlist pointing to a shifted sub-playlist URL
-            const contentType = (getRes.headers.get('content-type') || '').toLowerCase();
-            if (current.toLowerCase().includes('.m3u8') || contentType.includes('mpegurl')) {
-              try {
-                const reader = getRes.body?.getReader();
-                if (reader) {
-                  const { value } = await reader.read();
-                  const snippet = value ? new TextDecoder().decode(value).slice(0, 4096) : '';
-                  try { await reader.cancel(); } catch {}
-                  if (snippet.includes('#EXTM3U')) {
-                    const lines = snippet.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                    const targetLine = lines.find(l => !l.startsWith('#') && !/\.ts(\?|$)/i.test(l));
-                    if (targetLine) {
-                      const resolvedLine = new URL(targetLine, current).toString();
-                      if (resolvedLine !== current) {
-                        nextLocation = resolvedLine;
-                      }
+          try { await getRes.body?.cancel(); } catch {}
+        } else if (getRes.status === 200) {
+          // Only inspect first 2KB if URL or content-type indicates .m3u8 playlist
+          const contentType = (getRes.headers.get('content-type') || '').toLowerCase();
+          if (current.toLowerCase().includes('.m3u8') || contentType.includes('mpegurl')) {
+            try {
+              const reader = getRes.body?.getReader();
+              if (reader) {
+                const { value } = await reader.read();
+                const snippet = value ? new TextDecoder().decode(value).slice(0, 2048) : '';
+                try { await reader.cancel(); } catch {}
+                if (snippet.includes('#EXTM3U')) {
+                  const lines = snippet.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                  const targetLine = lines.find(l => !l.startsWith('#') && !/\.ts(\?|$)/i.test(l));
+                  if (targetLine) {
+                    const resolvedLine = new URL(targetLine, current).toString();
+                    if (resolvedLine !== current) {
+                      nextLocation = resolvedLine;
                     }
                   }
                 }
-              } catch {
-                // Ignore snippet read errors
               }
-            } else {
-              try { await getRes.body?.cancel(); } catch {}
+            } catch {
+              // Ignore snippet read errors
             }
           } else {
             try { await getRes.body?.cancel(); } catch {}
           }
-          clearTimeout(timeout);
-        } catch {
-          clearTimeout(timeout);
+        } else {
+          try { await getRes.body?.cancel(); } catch {}
+        }
+      } catch (e: any) {
+        clearTimeout(timeout);
+        if (hops.length === 0) {
+          return {
+            originalUrl: cleanUrl,
+            hops,
+            hopStatuses,
+            error: e?.name === 'AbortError' ? 'Timeout (2.5s)' : (e?.message || 'Fetch error')
+          };
         }
       }
 

@@ -219,7 +219,7 @@ app.post('/api/inspect-redirects-batch', async (req, res) => {
   console.log(`[INSPECT_BATCH] Inspecting redirect chains for ${urls.length} URLs...`);
 
   const results = [];
-  const chunkSize = 5;
+  const chunkSize = 20;
   for (let i = 0; i < urls.length; i += chunkSize) {
     const chunk = urls.slice(i, i + chunkSize);
     const chunkResults = await Promise.all(chunk.map((u: string) => inspectRedirectChain(u)));
