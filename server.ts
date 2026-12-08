@@ -23,25 +23,43 @@ async function startServer() {
 let xtreamCache: Record<string, any> = {};
 let lastFetch: number = 0;
 
-// API Proxy Route to bypass CORS and handle large payloads with caching
+// API Proxy Route to bypass CORS/Mixed-Content for both HTTP and HTTPS IPTV servers
 app.get('/api/proxy', async (req, res) => {
-  const targetUrl = req.query.url as string;
+  const targetUrl = (req.query.url as string || '').trim();
   const useCache = req.query.cache === 'true';
 
   if (!targetUrl) {
     return res.status(400).json({ error: 'Missing url parameter' });
   }
 
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return res.status(400).json({ error: 'Unsupported protocol' });
+    }
+  } catch {
+    return res.status(400).json({ error: 'Invalid target URL' });
+  }
+
   // Check cache (ttl 1 hour)
   const now = Date.now();
   if (useCache && xtreamCache[targetUrl] && (now - lastFetch < 3600000)) {
     console.log(`[CACHE_HIT] ${targetUrl}`);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     return res.send(xtreamCache[targetUrl]);
   }
 
   try {
     console.log(`[PROXY] Fetching: ${targetUrl}`);
-    const response = await fetch(targetUrl, { signal: AbortSignal.timeout(30000) });
+    const response = await fetch(targetUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'VLC/3.0.18 LibVLC/3.0.18',
+        'Accept': '*/*'
+      },
+      signal: AbortSignal.timeout(45000)
+    });
     
     if (!response.ok) {
       return res.status(response.status).json({ 
@@ -50,18 +68,20 @@ app.get('/api/proxy', async (req, res) => {
     }
 
     const content = await response.text();
-    
-    // Simple caching for large lists (live/vod)
-    if (useCache || content.length > 100000) {
+    const trimmed = content.trim().toLowerCase();
+    const isHtmlBlock = trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html');
+
+    // Simple caching for large valid lists (live/vod)
+    if (!isHtmlBlock && (useCache || content.length > 100000)) {
       xtreamCache[targetUrl] = content;
       lastFetch = now;
     }
 
-    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(content);
   } catch (error: any) {
     console.error(`[PROXY_ERROR]: ${error.message}`);
-    res.status(500).json({ error: 'Failed to fetch external URL', details: error.message });
+    res.status(502).json({ error: 'Failed to fetch external URL', details: error.message });
   }
 });
 

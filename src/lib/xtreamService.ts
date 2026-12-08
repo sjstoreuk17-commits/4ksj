@@ -44,7 +44,31 @@ export class XtreamService {
   }
 
   async testConnection(): Promise<any> {
-    return this.fetchAction('get_live_categories');
+    const params = new URLSearchParams({
+      username: this.auth.username,
+      password: this.auth.password
+    });
+    const authUrl = `${this.auth.url}/player_api.php?${params.toString()}`;
+    try {
+      const res: any = await fetchApiData(authUrl, false);
+      if (res && typeof res === 'object' && res.user_info) {
+        const authFlag = res.user_info.auth;
+        if (authFlag === 0 || authFlag === '0' || authFlag === false) {
+          throw new Error(`Invalid credentials or expired account (${res.user_info.status || 'AUTH_0'})`);
+        }
+        return res;
+      }
+    } catch (err: any) {
+      // Only fall through if panel doesn't support base player_api without action; rethrow explicit auth failures
+      if (err?.message?.includes('Invalid credentials')) {
+        throw err;
+      }
+    }
+    const cats = await this.fetchAction('get_live_categories');
+    if (typeof cats === 'string') {
+      throw new Error('Server returned unexpected text instead of Xtream API JSON');
+    }
+    return cats;
   }
 
   async getLiveCategories(): Promise<XtreamCategory[]> {

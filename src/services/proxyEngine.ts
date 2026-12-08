@@ -290,108 +290,170 @@ export async function inspectRedirectChainBatch(urls: string[]): Promise<Redirec
   return data.results;
 }
 
+function parseRawOrJsonPayload(text: string): any {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    throw new Error('Empty response from server');
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('<!doctype html') || lower.startsWith('<html')) {
+    throw new Error('Received HTML challenge or error page instead of API/M3U data');
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return text;
+  }
+}
+
+function toggleProtocolUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+      if (parsed.port === '80') parsed.port = '';
+      return parsed.toString();
+    }
+    if (parsed.protocol === 'https:') {
+      parsed.protocol = 'http:';
+      if (parsed.port === '443') parsed.port = '';
+      return parsed.toString();
+    }
+  } catch {
+    // fallback string swap
+    if (rawUrl.startsWith('http://')) {
+      return rawUrl.replace(/^http:\/\//i, 'https://').replace(':80/', '/');
+    }
+    if (rawUrl.startsWith('https://')) {
+      return rawUrl.replace(/^https:\/\//i, 'http://');
+    }
+  }
+  return null;
+}
+
 /**
- * Fetch with fallback mechanism
+ * Fetch with server-side HTTP/HTTPS tunnel first, then public fallbacks
  */
 export async function fetchApiData(url: string, useCache: boolean = true): Promise<any> {
+  const cleanUrl = url.trim();
+
   // 1. Check Cache
   if (useCache) {
-    const cached = localStorage.getItem(CACHE_PREFIX + url);
-    if (cached) {
-      const parsed: CachedData = JSON.parse(cached);
-      if (Date.now() - parsed.timestamp < CACHE_EXPIRY) {
-        console.log('[PROXY] Serving from cache:', url);
-        return parsed.data;
+    try {
+      const cached = localStorage.getItem(CACHE_PREFIX + cleanUrl);
+      if (cached) {
+        const parsed: CachedData = JSON.parse(cached);
+        if (Date.now() - parsed.timestamp < CACHE_EXPIRY) {
+          console.log('[PROXY] Serving from cache:', cleanUrl);
+          return parsed.data;
+        }
       }
+    } catch {
+      // Ignore cache read error
     }
   }
 
-  // Auto-upgrade insecure URLs if current page is secure
-  let targetUrl = url;
-  if (window.location.protocol === 'https:' && targetUrl.startsWith('http:')) {
-    // If it has port 80, remove it when upgrading to https
-    targetUrl = url.replace('http:', 'https:').replace(':80', '');
-  }
+  const alternateUrl = toggleProtocolUrl(cleanUrl);
+  const candidateUrls = alternateUrl && alternateUrl !== cleanUrl ? [cleanUrl, alternateUrl] : [cleanUrl];
 
-  const encodedUrl = encodeTargetUrl(targetUrl);
-  const fallbacks = [
-    // Step 1: Direct (Might fail CORS or Protocol in browser)
+  const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  const attemptViaOwnServer = async (u: string) => {
+    console.log('[PROXY] Attempting Server Proxy (/api/proxy):', u);
+    const response = await fetch(`/api/proxy?url=${encodeTargetUrl(u)}&cache=${useCache ? 'true' : 'false'}`);
+    if (!response.ok) {
+      let msg = `Server proxy status ${response.status}`;
+      try {
+        const errJson = await response.json();
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const text = await response.text();
+    return parseRawOrJsonPayload(text);
+  };
+
+  const publicFallbacks = [
+    // Direct browser fetch ONLY if it won't be blocked by Mixed Content
     async (u: string) => {
+      if (isHttpsPage && u.startsWith('http://')) {
+        throw new Error('Skipped direct http:// on https:// page');
+      }
       console.log('[PROXY] Attempting Direct Fetch...', u);
       const response = await fetch(u);
       if (!response.ok) throw new Error('Direct fetch failed');
       const text = await response.text();
-      try { return JSON.parse(text); } catch (e) { return text; }
+      return parseRawOrJsonPayload(text);
     },
-    // Step 1.1: Direct Original (if upgrade was attempted)
-    ...(targetUrl !== url ? [
-      async (u: string) => {
-        console.log('[PROXY] Attempting Direct Original Fetch...', url);
-        const response = await fetch(url);
-        if (!response.ok) throw new Error('Direct Original fetch failed');
-        const text = await response.text();
-        try { return JSON.parse(text); } catch (e) { return text; }
-      }
-    ] : []),
-    // Step 2: CodeTabs Proxy
+    // CodeTabs Proxy
     async (u: string) => {
       console.log('[PROXY] Attempting CodeTabs...');
-      const encoded = encodeTargetUrl(u);
-      const response = await fetch(`https://api.codetabs.com/v1/proxy/?quest=${encoded}`);
+      const response = await fetch(`https://api.codetabs.com/v1/proxy/?quest=${encodeTargetUrl(u)}`);
       if (!response.ok) throw new Error('CodeTabs failed');
       const text = await response.text();
-      try { return JSON.parse(text); } catch (e) { return text; }
+      return parseRawOrJsonPayload(text);
     },
-    // Step 3: AllOrigins Proxy
+    // AllOrigins Proxy
     async (u: string) => {
       console.log('[PROXY] Attempting AllOrigins...');
-      const encoded = encodeTargetUrl(u);
-      const response = await fetch(`https://api.allorigins.win/raw?url=${encoded}`);
+      const response = await fetch(`https://api.allorigins.win/raw?url=${encodeTargetUrl(u)}`);
       if (!response.ok) throw new Error('AllOrigins failed');
       const text = await response.text();
-      try { return JSON.parse(text); } catch (e) { return text; }
+      return parseRawOrJsonPayload(text);
     },
-    // Step 4: CORSProxy.io
+    // CORSProxy.io
     async (u: string) => {
       console.log('[PROXY] Attempting CORSProxy.io...');
-      const encoded = encodeTargetUrl(u);
-      const response = await fetch(`https://corsproxy.io/?${encoded}`);
+      const response = await fetch(`https://corsproxy.io/?${encodeTargetUrl(u)}`);
       if (!response.ok) throw new Error('CORSProxy.io failed');
       const text = await response.text();
-      try { return JSON.parse(text); } catch (e) { return text; }
+      return parseRawOrJsonPayload(text);
     }
   ];
 
   let lastError: any = null;
-  // We try each fallback with both the upgraded URL (targetUrl) and the original URL (url) if they differ
-  const targetUrlsToTry = targetUrl !== url ? [targetUrl, url] : [url];
 
-  for (const tUrl of targetUrlsToTry) {
-    for (const attempt of fallbacks) {
-      try {
-        const data = await attempt(tUrl);
-        
-        // If it's a string (M3U), don't try to parse as JSON if it's already a string
-        let processedData = data;
-        if (typeof data === 'string') {
-          try {
-            processedData = JSON.parse(data);
-          } catch (e) {
-            // Keep as string (likely M3U content)
-          }
-        }
-
-        // Save to Cache (use original URL as key)
-        if (useCache) {
-          localStorage.setItem(CACHE_PREFIX + url, JSON.stringify({
+  // Priority 1: Always try our own backend /api/proxy first (original URL first, then protocol toggle)
+  for (const tUrl of candidateUrls) {
+    try {
+      const processedData = await attemptViaOwnServer(tUrl);
+      if (useCache) {
+        try {
+          localStorage.setItem(CACHE_PREFIX + cleanUrl, JSON.stringify({
             data: processedData,
             timestamp: Date.now()
           }));
+        } catch {
+          // Ignore localStorage quota exceeded for large playlists
         }
-        
+      }
+      return processedData;
+    } catch (err) {
+      console.warn(`[PROXY] /api/proxy failed for ${tUrl}:`, err);
+      lastError = err;
+    }
+  }
+
+  // Priority 2: Public fallback proxies if backend proxy couldn't reach the host
+  for (const tUrl of candidateUrls) {
+    for (const attempt of publicFallbacks) {
+      try {
+        const processedData = await attempt(tUrl);
+        if (useCache) {
+          try {
+            localStorage.setItem(CACHE_PREFIX + cleanUrl, JSON.stringify({
+              data: processedData,
+              timestamp: Date.now()
+            }));
+          } catch {
+            // Ignore localStorage quota exceeded
+          }
+        }
         return processedData;
       } catch (err) {
-        console.warn(`[PROXY] Attempt for ${tUrl} failed, moving to next...`, err);
+        console.warn(`[PROXY] Fallback attempt for ${tUrl} failed:`, err);
         lastError = err;
       }
     }

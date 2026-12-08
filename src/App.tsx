@@ -232,14 +232,31 @@ export default function App() {
     }
   };
 
+  const normalizeServerInputUrl = (raw: string, stripApiSuffix: boolean = false): string => {
+    let cleaned = raw.trim();
+    if (!cleaned) return cleaned;
+    if (!/^https?:\/\//i.test(cleaned)) {
+      cleaned = `http://${cleaned}`;
+    }
+    if (stripApiSuffix) {
+      cleaned = cleaned.replace(/\/(player_api\.php|get\.php)(\?.*)?$/i, '').replace(/\/+$/, '');
+    }
+    return cleaned;
+  };
+
   const handleM3ULogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!m3uUrl) return;
+    if (!m3uUrl.trim()) return;
+
+    const cleanM3uUrl = normalizeServerInputUrl(m3uUrl);
+    if (cleanM3uUrl !== m3uUrl) {
+      setM3uUrl(cleanM3uUrl);
+    }
 
     setLoading(true);
     setLoginProgress(0);
     setError(null);
-    addLog('INITIATING M3U DATA PIPELINE...');
+    addLog(`INITIATING M3U DATA PIPELINE [${cleanM3uUrl.startsWith('http://') ? 'HTTP_TUNNEL' : 'HTTPS_TUNNEL'}]...`);
 
     try {
       setLoadingStep('INITIATING_GATEWAY_HANDSHAKE');
@@ -251,7 +268,7 @@ export default function App() {
 
       // 1. Try Xtream Tunneling first (standard Xtream M3U links have creds in params)
       try {
-        const urlObj = new URL(m3uUrl);
+        const urlObj = new URL(cleanM3uUrl);
         const username = urlObj.searchParams.get('username');
         const password = urlObj.searchParams.get('password');
         const serverUrl = `${urlObj.protocol}//${urlObj.host}`;
@@ -260,19 +277,28 @@ export default function App() {
           addLog('XTREAM_CREDENTIALS DETECTED. UPGRADING SESSION...');
           const newAuth = { url: serverUrl, username, password };
           setAuth(newAuth);
-          await handleLogin(newAuth);
-          return;
+          const xtreamSuccess = await handleLogin(newAuth, { silentFallback: true });
+          if (xtreamSuccess) {
+            return;
+          }
+          addLog('XTREAM API UNAVAILABLE. FALLING BACK TO RAW M3U STREAM...');
         }
       } catch (urlErr) {
         // Not a standard URL or parsing failed, fallback to raw fetch
       }
 
-      // 2. Raw M3U Fallback (Standard M3U files)
+      // 2. Raw M3U Fallback (Standard M3U files & HTTP get.php links)
       addLog('RAW_M3U DETECTED. ANALYZING DATA STRUCTURE...');
-      // Using fetchApiData instead of direct fetch to /api/proxy
-      const content = await fetchApiData(m3uUrl, false);
-      
-      const playlist = parseM3U(typeof content === 'string' ? content : JSON.stringify(content), m3uUrl);
+      const content = await fetchApiData(cleanM3uUrl, false);
+      if (content && typeof content === 'object' && content.error) {
+        throw new Error(content.error);
+      }
+
+      const rawText = typeof content === 'string' ? content : JSON.stringify(content);
+      const playlist = parseM3U(rawText, cleanM3uUrl);
+      if (!playlist.entries || playlist.entries.length === 0) {
+        throw new Error('No playable streams found in M3U response');
+      }
       
       setM3uPlaylist(playlist);
       setIsM3UMode(true);
@@ -542,17 +568,24 @@ export default function App() {
     }
   };
 
-  const handleLogin = useCallback(async (providedAuth?: XtreamAuth) => {
-    const targetAuth = providedAuth || auth;
-    if (!targetAuth.url || !targetAuth.username || !targetAuth.password) {
-      return;
+  const handleLogin = useCallback(async (providedAuth?: XtreamAuth, options?: { silentFallback?: boolean }): Promise<boolean> => {
+    const rawTarget = providedAuth || auth;
+    if (!rawTarget.url || !rawTarget.username || !rawTarget.password) {
+      return false;
     }
+
+    const targetAuth: XtreamAuth = {
+      ...rawTarget,
+      url: normalizeServerInputUrl(rawTarget.url, true),
+      username: rawTarget.username.trim(),
+      password: rawTarget.password.trim()
+    };
     
     setAuth(targetAuth);
     setLoading(true);
     setLoginProgress(0);
     setError(null);
-    addLog('HANDSHAKE INITIATED With REMOTE SERVER...');
+    addLog(`HANDSHAKE INITIATED WITH REMOTE SERVER [${targetAuth.url.startsWith('http://') ? 'HTTP' : 'HTTPS'}]...`);
 
     try {
       await simulateProgress([
@@ -579,9 +612,9 @@ export default function App() {
 
       const [vCats, sCats, lCats] = await Promise.all(catPromises);
 
-      setVodCats(vCats || []);
-      setSeriesCats(sCats || []);
-      setLiveCats(lCats || []);
+      setVodCats(Array.isArray(vCats) ? vCats : []);
+      setSeriesCats(Array.isArray(sCats) ? sCats : []);
+      setLiveCats(Array.isArray(lCats) ? lCats : []);
       setLoginProgress(75);
       
       addLog('FETCHING TARGET CONTENT DATABASE...');
@@ -594,9 +627,9 @@ export default function App() {
 
       const [streams, series, live] = await Promise.all(streamPromises);
       
-      setCurrentStreams(streams || []);
-      setCurrentSeries(series || []);
-      setCurrentLive(live || []);
+      setCurrentStreams(Array.isArray(streams) ? streams : []);
+      setCurrentSeries(Array.isArray(series) ? series : []);
+      setCurrentLive(Array.isArray(live) ? live : []);
 
       // Default active view based on selected scope
       if (activeScope.movies) {
@@ -615,10 +648,14 @@ export default function App() {
       
       addLog('CONNECTION SECURE. TARGET CONTENT SYNCED.');
       await finalizeLoading();
+      return true;
     } catch (err: any) {
       addLog(`ERR: CONNECTION_REJECTED - ${err.message}`);
-      setError('Invalid credentials or Server Unreachable');
-      setLoading(false);
+      if (!options?.silentFallback) {
+        setError(err?.message || 'Invalid credentials or Server Unreachable');
+        setLoading(false);
+      }
+      return false;
     }
   }, [auth, exportAuth, addLog, syncScope]);
 
@@ -1000,10 +1037,10 @@ export default function App() {
                         <Globe className="w-3 h-3" /> Server Protocol
                       </label>
                       <input 
-                        type="url" 
+                        type="text" 
                         value={auth.url} 
                         onChange={e => setAuth({...auth, url: e.target.value})}
-                        placeholder="https://server.url:port"
+                        placeholder="http://server.url:8080 or https://server.url"
                         className="w-full bg-black/60 border border-[#00FF00]/20 p-3 text-xs outline-none focus:border-[#00FF00] transition-all"
                         required
                       />
@@ -1176,10 +1213,10 @@ export default function App() {
                         <Globe className="w-3 h-3" /> M3U URL / SOURCE
                       </label>
                       <input 
-                        type="url" 
+                        type="text" 
                         value={m3uUrl} 
                         onChange={e => setM3uUrl(e.target.value)}
-                        placeholder="https://iptv.provider/playlist.m3u"
+                        placeholder="http://iptv.provider:8080/get.php?... or https://..."
                         className="w-full bg-black/60 border border-[#00FF00]/20 p-3 text-xs outline-none focus:border-[#00FF00] transition-all"
                         required
                       />
