@@ -29,10 +29,17 @@ import {
   CenterLinkAnalysis
 } from '../services/proxyEngine';
 
+interface VariantScanResult {
+  formatLabel: string;
+  analysis: CenterLinkAnalysis;
+}
+
 interface ScannedChannelReport {
   channel: XtreamStream;
   categoryName: string;
+  winningFormat: string;
   analysis: CenterLinkAnalysis;
+  variants: VariantScanResult[];
 }
 
 interface LiveCenterScannerModalProps {
@@ -79,7 +86,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       ? String(initialCategoryId)
       : realCategories[0]?.category_id || ''
   );
-  const [streamExtension, setStreamExtension] = useState<'m3u8' | 'ts'>('m3u8');
+  const [streamFormat, setStreamFormat] = useState<'all' | 'none' | 'm3u8' | 'ts'>('all');
   const [requireCredsInCenter, setRequireCredsInCenter] = useState<boolean>(true);
   const [onlyChangedCreds, setOnlyChangedCreds] = useState<boolean>(false);
 
@@ -138,18 +145,74 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     return channels.filter(ch => String(ch.category_id) === String(selectedCatId));
   }, [channels, scanScope, selectedCatId]);
 
-  const getChannelEntryUrl = (ch: XtreamStream): string => {
+  const getBaseNoExtUrl = (ch: XtreamStream): string => {
     if (isM3UMode && ch.direct_source) {
-      return ch.direct_source;
+      return ch.direct_source.replace(/\.(m3u8|ts)(\?.*)?$/i, '$2');
     }
     if (xtream) {
-      return xtream.generateM3ULink(ch.stream_id, streamExtension, 'live');
+      const sample = xtream.generateM3ULink(ch.stream_id, 'ts', 'live');
+      return sample.replace(/\.ts(\?.*)?$/i, '$1');
     }
     if (auth?.url && auth?.username && auth?.password) {
       const cleanBase = auth.url.replace(/\/+$/, '');
-      return `${cleanBase}/live/${auth.username}/${auth.password}/${ch.stream_id}.${streamExtension}`;
+      return `${cleanBase}/live/${auth.username}/${auth.password}/${ch.stream_id}`;
     }
     return ch.direct_source || '';
+  };
+
+  const getChannelEntryVariants = (ch: XtreamStream): { formatLabel: string; url: string }[] => {
+    if (isM3UMode && ch.direct_source) {
+      const raw = ch.direct_source;
+      const isXtreamPattern = /\/\d+(?:\.(m3u8|ts))?(\?.*)?$/i.test(raw);
+      if (streamFormat === 'all' && isXtreamPattern) {
+        const cleanBase = raw.split('?')[0].replace(/\.(m3u8|ts)$/i, '');
+        const q = raw.includes('?') ? `?${raw.split('?')[1]}` : '';
+        const list = [
+          { formatLabel: 'NO_EXT', url: `${cleanBase}${q}` },
+          { formatLabel: '.M3U8', url: `${cleanBase}.m3u8${q}` },
+          { formatLabel: '.TS', url: `${cleanBase}.ts${q}` }
+        ];
+        return list;
+      }
+      if (streamFormat !== 'all' && isXtreamPattern) {
+        const cleanBase = raw.split('?')[0].replace(/\.(m3u8|ts)$/i, '');
+        const q = raw.includes('?') ? `?${raw.split('?')[1]}` : '';
+        if (streamFormat === 'none') return [{ formatLabel: 'NO_EXT', url: `${cleanBase}${q}` }];
+        if (streamFormat === 'm3u8') return [{ formatLabel: '.M3U8', url: `${cleanBase}.m3u8${q}` }];
+        return [{ formatLabel: '.TS', url: `${cleanBase}.ts${q}` }];
+      }
+      return [{ formatLabel: 'M3U', url: raw }];
+    }
+
+    const baseNoExt = getBaseNoExtUrl(ch);
+    if (!baseNoExt) return [];
+
+    if (streamFormat === 'all') {
+      return [
+        { formatLabel: 'NO_EXT', url: baseNoExt },
+        { formatLabel: '.M3U8', url: `${baseNoExt}.m3u8` },
+        { formatLabel: '.TS', url: `${baseNoExt}.ts` }
+      ];
+    }
+    if (streamFormat === 'none') {
+      return [{ formatLabel: 'NO_EXT', url: baseNoExt }];
+    }
+    if (streamFormat === 'm3u8') {
+      return [{ formatLabel: '.M3U8', url: `${baseNoExt}.m3u8` }];
+    }
+    return [{ formatLabel: '.TS', url: `${baseNoExt}.ts` }];
+  };
+
+  const pickBestVariant = (variants: VariantScanResult[]): VariantScanResult => {
+    const withCreds = variants.find(v => v.analysis.status === 'center_shifted' && v.analysis.hasUserPassInCenter);
+    if (withCreds) return withCreds;
+    const anyCenter = variants.find(v => v.analysis.status === 'center_shifted');
+    if (anyCenter) return anyCenter;
+    const tokenOnly = variants.find(v => v.analysis.status === 'token_only');
+    if (tokenOnly) return tokenOnly;
+    const sameDomain = variants.find(v => v.analysis.status === 'same_domain');
+    if (sameDomain) return sameDomain;
+    return variants[0];
   };
 
   const getCategoryName = (catId: string): string => {
@@ -174,7 +237,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       scanScope === 'all_live'
         ? `ALL LIVE TV (${targetChannels.length} CH)`
         : `CATEGORY [${getCategoryName(selectedCatId)}] (${targetChannels.length} CH)`;
-    addLog(`CENTER_SCAN_START: ${scopeLabel}`);
+    addLog(`CENTER_SCAN_START [${streamFormat.toUpperCase()}]: ${scopeLabel}`);
 
     const loginContext = {
       loginUrl: isM3UMode ? m3uUrl : auth?.url || '',
@@ -182,7 +245,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       password: auth?.password || ''
     };
 
-    const batchSize = 10;
+    const batchSize = streamFormat === 'all' ? 4 : 10;
     let processed = 0;
 
     for (let i = 0; i < targetChannels.length; i += batchSize) {
@@ -198,32 +261,54 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       if (abortFlagRef.current) break;
 
       const batch = targetChannels.slice(i, i + batchSize);
-      const batchUrls = batch.map(ch => getChannelEntryUrl(ch));
+      const probeTasks: { chIdx: number; formatLabel: string; url: string }[] = [];
+
+      batch.forEach((ch, chIdx) => {
+        const variants = getChannelEntryVariants(ch);
+        variants.forEach(v => {
+          probeTasks.push({ chIdx, formatLabel: v.formatLabel, url: v.url });
+        });
+      });
+
+      const batchUrls = probeTasks.map(t => t.url);
 
       try {
         const inspections = await inspectRedirectChainBatch(batchUrls);
-        const batchReports: ScannedChannelReport[] = batch.map((ch, idx) => {
-          const inspection = inspections[idx] || {
-            originalUrl: batchUrls[idx],
+
+        const perChannelVariants: VariantScanResult[][] = batch.map(() => []);
+        probeTasks.forEach((task, flatIdx) => {
+          const inspection = inspections[flatIdx] || {
+            originalUrl: task.url,
             hops: [],
             hopStatuses: [],
             error: 'No response'
           };
           const analysis = analyzeCenterLink(inspection, loginContext);
+          perChannelVariants[task.chIdx].push({
+            formatLabel: task.formatLabel,
+            analysis
+          });
+        });
+
+        const batchReports: ScannedChannelReport[] = batch.map((ch, chIdx) => {
+          const variants = perChannelVariants[chIdx];
+          const winner = pickBestVariant(variants);
           return {
             channel: ch,
             categoryName: getCategoryName(ch.category_id),
-            analysis
+            winningFormat: winner.formatLabel,
+            analysis: winner.analysis,
+            variants
           };
         });
 
         setResults(prev => [...prev, ...batchReports]);
       } catch (err: any) {
-        const errorReports: ScannedChannelReport[] = batch.map((ch, idx) => ({
-          channel: ch,
-          categoryName: getCategoryName(ch.category_id),
-          analysis: {
-            originalUrl: batchUrls[idx],
+        const errorReports: ScannedChannelReport[] = batch.map((ch) => {
+          const variants = getChannelEntryVariants(ch);
+          const firstUrl = variants[0]?.url || '';
+          const fallbackAnalysis: CenterLinkAnalysis = {
+            originalUrl: firstUrl,
             originalHost: '',
             hops: [],
             hopStatuses: [],
@@ -232,15 +317,25 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
             centerUsername: null,
             centerPassword: null,
             credsChanged: false,
-            finalUrl: batchUrls[idx],
+            finalUrl: firstUrl,
             finalHost: '',
             hasTokenFinal: false,
             hasUserPassInCenter: false,
             domainChanged: false,
             status: 'error',
             error: err?.message || 'Batch request failed'
-          }
-        }));
+          };
+          return {
+            channel: ch,
+            categoryName: getCategoryName(ch.category_id),
+            winningFormat: variants[0]?.formatLabel || 'ERR',
+            analysis: fallbackAnalysis,
+            variants: variants.map(v => ({
+              formatLabel: v.formatLabel,
+              analysis: { ...fallbackAnalysis, originalUrl: v.url, finalUrl: v.url }
+            }))
+          };
+        });
         setResults(prev => [...prev, ...errorReports]);
       }
 
@@ -526,35 +621,55 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               )}
             </div>
 
-            {/* Stream Ext + Start/Stop Actions */}
+            {/* Stream Format Mode + Start/Stop Actions */}
             <div className="lg:col-span-4 flex flex-wrap sm:flex-nowrap items-end gap-2">
-              {!isM3UMode && (
-                <div className="space-y-1.5">
-                  <label className="text-[8px] font-mono uppercase text-white/50 block">FORMAT</label>
-                  <div className="flex border border-[#00FF00]/30 rounded overflow-hidden">
-                    <button
-                      type="button"
-                      disabled={isScanning}
-                      onClick={() => setStreamExtension('m3u8')}
-                      className={`px-2.5 py-2 text-[9px] font-mono font-black ${
-                        streamExtension === 'm3u8' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60'
-                      }`}
-                    >
-                      .M3U8
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isScanning}
-                      onClick={() => setStreamExtension('ts')}
-                      className={`px-2.5 py-2 text-[9px] font-mono font-black ${
-                        streamExtension === 'ts' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60'
-                      }`}
-                    >
-                      .TS
-                    </button>
-                  </div>
+              <div className="space-y-1.5">
+                <label className="text-[8px] font-mono uppercase text-white/50 block">CHECK FORMATS</label>
+                <div className="flex border border-[#00FF00]/30 rounded overflow-hidden">
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setStreamFormat('all')}
+                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                      streamFormat === 'all' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                    title="Scan No-Ext, .m3u8, and .ts all in one scan"
+                  >
+                    ALL 3
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setStreamFormat('none')}
+                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                      streamFormat === 'none' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                    title="Check links without extension"
+                  >
+                    NO EXT
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setStreamFormat('m3u8')}
+                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                      streamFormat === 'm3u8' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                  >
+                    .M3U8
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => setStreamFormat('ts')}
+                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                      streamFormat === 'ts' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                    }`}
+                  >
+                    .TS
+                  </button>
                 </div>
-              )}
+              </div>
 
               {!isScanning ? (
                 <button
@@ -782,10 +897,11 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               </p>
             </div>
           ) : (
-            filteredReports.map(({ channel, categoryName, analysis }) => {
+            filteredReports.map(({ channel, categoryName, winningFormat, analysis, variants }) => {
               const cardKey = `${channel.stream_id}_${analysis.originalUrl}`;
               const isExpanded = expandedHops.has(cardKey);
               const targetUrlToCopy = analysis.centerLink || analysis.finalUrl || analysis.originalUrl;
+              const shiftedVariants = variants.filter(v => v.analysis.status === 'center_shifted' && v.analysis.centerLink);
 
               return (
                 <div
@@ -816,6 +932,20 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      {shiftedVariants.length > 0 ? (
+                        shiftedVariants.map(sv => (
+                          <span
+                            key={`${cardKey}_hit_${sv.formatLabel}`}
+                            className="px-1.5 py-0.5 bg-[#00FF00]/20 border border-[#00FF00]/60 text-[#00FF00] rounded text-[8px] font-mono font-black uppercase"
+                          >
+                            VIA {sv.formatLabel}
+                          </span>
+                        ))
+                      ) : (
+                        <span className="px-1.5 py-0.5 bg-white/10 text-white/60 rounded text-[8px] font-mono font-bold uppercase">
+                          {winningFormat}
+                        </span>
+                      )}
                       {analysis.centerHost && (
                         <span className="px-2 py-0.5 bg-[#00FF00] text-black rounded text-[9px] font-mono font-black uppercase">
                           NEW DOMAIN: {analysis.centerHost}
@@ -851,7 +981,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
 
                   {/* Original Link */}
                   <div className="text-[9.5px] font-mono text-white/50 break-all mb-2">
-                    <span className="text-white/40 font-bold mr-1.5">ORIGINAL:</span>
+                    <span className="text-white/40 font-bold mr-1.5">ORIGINAL ({winningFormat}):</span>
                     {analysis.originalUrl}
                   </div>
 
@@ -904,8 +1034,8 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                     </div>
                   )}
 
-                  {/* Hop Trace Expander */}
-                  {analysis.hops.length > 0 && (
+                  {/* Format Variants & Hop Trace Expander */}
+                  {(variants.length > 1 || analysis.hops.length > 0) && (
                     <div>
                       <button
                         type="button"
@@ -913,37 +1043,61 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                         className="text-[9px] font-mono text-[#00FF00]/70 hover:text-[#00FF00] flex items-center gap-1 uppercase font-bold"
                       >
                         {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                        <span>VIEW REDIRECT HOPS ({analysis.hops.length})</span>
+                        <span>
+                          VIEW ALL CHECKED FORMATS ({variants.length}) &amp; HOPS ({analysis.hops.length})
+                        </span>
                       </button>
 
                       {isExpanded && (
-                        <div className="mt-2 pl-3 border-l-2 border-[#00FF00]/30 space-y-1.5 text-[9px] font-mono">
-                          <div className="text-white/50 break-all">
-                            <span className="text-white/70 font-bold">STEP 0 (ENTRY):</span> {analysis.originalUrl}
-                          </div>
-                          {analysis.hops.map((hopUrl, idx) => {
-                            const isCenter = hopUrl === analysis.centerLink;
-                            const isToken = /[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires)=/i.test(hopUrl);
-                            return (
-                              <div
-                                key={`${cardKey}_hop_${idx}`}
-                                className={`break-all ${
-                                  isCenter
-                                    ? 'text-[#00FF00] font-bold'
-                                    : isToken
-                                    ? 'text-yellow-400/70'
-                                    : 'text-white/70'
-                                }`}
-                              >
-                                <span className="font-black mr-1">
-                                  STEP {idx + 1}
-                                  {analysis.hopStatuses[idx] ? ` [${analysis.hopStatuses[idx]}]` : ''}
-                                  {isCenter ? ' (CENTER LINK)' : isToken ? ' (TOKEN LINK - IGNORED)' : ''}:
+                        <div className="mt-2 space-y-2.5">
+                          {variants.map((v, vIdx) => (
+                            <div
+                              key={`${cardKey}_var_${vIdx}`}
+                              className="pl-3 border-l-2 border-[#00FF00]/30 space-y-1 text-[9px] font-mono bg-black/40 p-2 rounded-r"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-black text-[#00FF00]">
+                                  FORMAT [{v.formatLabel}] — {v.analysis.status.toUpperCase()}
                                 </span>
-                                {hopUrl}
+                                {v.analysis.centerLink && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopySingle(`${cardKey}_v_${vIdx}`, v.analysis.centerLink!)}
+                                    className="px-2 py-0.5 bg-[#00FF00]/20 hover:bg-[#00FF00] text-[#00FF00] hover:text-black border border-[#00FF00]/40 rounded text-[8px] font-black uppercase flex items-center gap-1"
+                                  >
+                                    {copiedId === `${cardKey}_v_${vIdx}` ? <Check className="w-2.5 h-2.5" /> : <Copy className="w-2.5 h-2.5" />}
+                                    <span>COPY {v.formatLabel} CENTER</span>
+                                  </button>
+                                )}
                               </div>
-                            );
-                          })}
+                              <div className="text-white/50 break-all">
+                                <span className="text-white/70 font-bold">ENTRY:</span> {v.analysis.originalUrl}
+                              </div>
+                              {v.analysis.hops.map((hopUrl, idx) => {
+                                const isCenter = hopUrl === v.analysis.centerLink;
+                                const isToken = /[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires)=/i.test(hopUrl);
+                                return (
+                                  <div
+                                    key={`${cardKey}_v_${vIdx}_hop_${idx}`}
+                                    className={`break-all ${
+                                      isCenter
+                                        ? 'text-[#00FF00] font-bold'
+                                        : isToken
+                                        ? 'text-yellow-400/70'
+                                        : 'text-white/70'
+                                    }`}
+                                  >
+                                    <span className="font-black mr-1">
+                                      STEP {idx + 1}
+                                      {v.analysis.hopStatuses[idx] ? ` [${v.analysis.hopStatuses[idx]}]` : ''}
+                                      {isCenter ? ' (CENTER LINK)' : isToken ? ' (TOKEN LINK - IGNORED)' : ''}:
+                                    </span>
+                                    {hopUrl}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>

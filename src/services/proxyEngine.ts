@@ -172,13 +172,13 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
       }
     }
 
-    // 3. Path without prefix: /username/password/1234.ts or /username/password/1234.m3u8
+    // 3. Path without prefix: /username/password/1234 or /username/password/1234.ts or /username/password/1234.m3u8
     if (segs.length >= 3) {
       const last = segs[segs.length - 1];
       const maybeUser = segs[segs.length - 3];
       const maybePass = segs[segs.length - 2];
-      const isStreamTail = /^\d+(?:\.[a-z0-9]+)?$/i.test(last) || /\.(m3u8|ts|mp4|mkv)$/i.test(last);
-      const reserved = new Set(['live', 'movie', 'series', 'token', 'auth', 'hls', 'play', 'stream']);
+      const isStreamTail = /^[a-z0-9_-]+(?:\.[a-z0-9]+)?$/i.test(last);
+      const reserved = new Set(['live', 'movie', 'series', 'token', 'auth', 'hls', 'play', 'stream', 'get.php']);
       if (isStreamTail && maybeUser && maybePass && !reserved.has(maybeUser.toLowerCase())) {
         return { username: maybeUser, password: maybePass };
       }
