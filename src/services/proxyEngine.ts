@@ -136,11 +136,74 @@ function getNormalizedHost(urlStr: string): string {
   }
 }
 
-function looksLikeTokenUrl(urlStr: string): boolean {
+export function looksLikeTokenUrl(
+  urlStr: string,
+  safeUser?: string,
+  safePass?: string
+): boolean {
   if (!urlStr) return false;
-  if (/[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires)=/i.test(urlStr)) return true;
+  if (/[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires|play|key|session|sid)=/i.test(urlStr)) {
+    return true;
+  }
   if (/\/token\/[^/]+\//i.test(urlStr)) return true;
+
+  try {
+    const parsed = new URL(urlStr);
+    let pathAndQuery = `${parsed.pathname}${parsed.search}`;
+
+    // Do not flag the user's own login username/password if they happen to contain "play" (e.g. webplayer44)
+    if (safeUser && safeUser.length >= 3) {
+      pathAndQuery = pathAndQuery.split(safeUser).join('');
+    }
+    if (safePass && safePass.length >= 3) {
+      pathAndQuery = pathAndQuery.split(safePass).join('');
+    }
+
+    // Any "play" text in path/query (e.g. /live/play/..., /play/..., ?play, /playlist, /player) -> NOT a center link
+    if (/play/i.test(pathAndQuery)) return true;
+    // Subdomain/host prefixes like play.cdn.com or play1.server.xyz
+    if (/(?:^|[.-])play(?:[.-]|\d|$)/i.test(parsed.hostname)) return true;
+  } catch {
+    if (/(?:^|[^a-z0-9])play(?:[^a-z0-9]|$)/i.test(urlStr)) return true;
+  }
+
   return false;
+}
+
+const RESERVED_PATH_SEGMENTS = new Set([
+  'live',
+  'movie',
+  'movies',
+  'series',
+  'token',
+  'auth',
+  'hls',
+  'play',
+  'player',
+  'playback',
+  'playlist',
+  'stream',
+  'watch',
+  'key',
+  'cdn',
+  'edge',
+  'chunk',
+  'chunklist',
+  'index',
+  'master',
+  'manifest',
+  'redirect',
+  'get.php'
+]);
+
+function isPlausibleCredentialSegment(seg: string): boolean {
+  if (!seg) return false;
+  const lower = seg.toLowerCase();
+  if (RESERVED_PATH_SEGMENTS.has(lower)) return false;
+  if (/(?:^|[^a-z0-9])play(?:[^a-z0-9]|$)/i.test(lower)) return false;
+  // Base64 / JWT / HMAC path tokens are typically very long (>= 36 chars)
+  if (seg.length >= 36) return false;
+  return true;
 }
 
 export function extractUrlCredentials(urlStr: string): { username: string; password: string } | null {
@@ -151,7 +214,7 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
     // 1. Check query params (?username=...&password=... or ?user=...&pass=...)
     const qUser = parsed.searchParams.get('username') || parsed.searchParams.get('user') || parsed.searchParams.get('u');
     const qPass = parsed.searchParams.get('password') || parsed.searchParams.get('pass') || parsed.searchParams.get('p');
-    if (qUser && qPass) {
+    if (qUser && qPass && isPlausibleCredentialSegment(qUser) && isPlausibleCredentialSegment(qPass)) {
       return { username: qUser, password: qPass };
     }
 
@@ -164,10 +227,15 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
       }
     });
 
-    if (segs.length >= 4 && ['live', 'movie', 'series', 'play', 'stream', 'hls', 'ch', 'tv'].includes(segs[0].toLowerCase())) {
+    // If URL path has a "play" segment anywhere, it is an edge play link, not user/pass center credentials
+    if (segs.some(s => s.toLowerCase() === 'play' || s.toLowerCase() === 'token')) {
+      return null;
+    }
+
+    if (segs.length >= 4 && ['live', 'movie', 'series', 'stream', 'hls', 'ch', 'tv'].includes(segs[0].toLowerCase())) {
       const user = segs[1];
       const pass = segs[2];
-      if (user && pass) {
+      if (isPlausibleCredentialSegment(user) && isPlausibleCredentialSegment(pass)) {
         return { username: user, password: pass };
       }
     }
@@ -178,8 +246,7 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
       const maybeUser = segs[segs.length - 3];
       const maybePass = segs[segs.length - 2];
       const isStreamTail = /^[a-z0-9_-]+(?:\.[a-z0-9]+)?$/i.test(last);
-      const reserved = new Set(['live', 'movie', 'series', 'token', 'auth', 'hls', 'play', 'stream', 'get.php']);
-      if (isStreamTail && maybeUser && maybePass && !reserved.has(maybeUser.toLowerCase())) {
+      if (isStreamTail && isPlausibleCredentialSegment(maybeUser) && isPlausibleCredentialSegment(maybePass)) {
         return { username: maybeUser, password: maybePass };
       }
     }
@@ -204,11 +271,11 @@ export function analyzeCenterLink(
   const hops = Array.isArray(inspection.hops) ? inspection.hops : [];
   const finalUrl = hops.length > 0 ? hops[hops.length - 1] : inspection.originalUrl;
   const finalHost = getNormalizedHost(finalUrl);
-  const hasTokenFinal = looksLikeTokenUrl(finalUrl);
+  const hasTokenFinal = looksLikeTokenUrl(finalUrl, baseUsername, basePassword);
 
-  // Filter for non-token hops whose domain/hostname differs from the main login/original host
+  // Filter for non-token/non-play hops whose domain/hostname differs from the main login/original host
   const shiftedNonTokenHops = hops.filter(h => {
-    if (looksLikeTokenUrl(h)) return false;
+    if (looksLikeTokenUrl(h, baseUsername, basePassword)) return false;
     const hHost = getNormalizedHost(h);
     return !!hHost && !baseHosts.has(hHost);
   });

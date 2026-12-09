@@ -26,6 +26,7 @@ import { copyToClipboard } from '../lib/m3uParser';
 import {
   inspectRedirectChainBatch,
   analyzeCenterLink,
+  looksLikeTokenUrl,
   CenterLinkAnalysis
 } from '../services/proxyEngine';
 
@@ -1152,7 +1153,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                               </div>
                               {v.analysis.hops.map((hopUrl, idx) => {
                                 const isCenter = hopUrl === v.analysis.centerLink;
-                                const isToken = /[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires)=/i.test(hopUrl);
+                                const isToken = looksLikeTokenUrl(hopUrl, auth?.username, auth?.password);
                                 return (
                                   <div
                                     key={`${cardKey}_v_${vIdx}_hop_${idx}`}
@@ -1167,7 +1168,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                                     <span className="font-black mr-1">
                                       STEP {idx + 1}
                                       {v.analysis.hopStatuses[idx] ? ` [${v.analysis.hopStatuses[idx]}]` : ''}
-                                      {isCenter ? ' (CENTER LINK)' : isToken ? ' (TOKEN LINK - IGNORED)' : ''}:
+                                      {isCenter ? ' (CENTER LINK)' : isToken ? ' (TOKEN / PLAY LINK - IGNORED)' : ''}:
                                     </span>
                                     {hopUrl}
                                   </div>

@@ -88,11 +88,21 @@ export interface RedirectInspectionResult {
   error?: string;
 }
 
-const TOKEN_QUERY_REGEX = /[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires)=/i;
+const TOKEN_QUERY_REGEX = /[?&](token|auth|hash|sig|md5|hmac|wmsAuthSign|hdnea|expires|play|key|session|sid)=/i;
 
 function looksLikeTokenUrl(urlStr: string): boolean {
+  if (!urlStr) return false;
   if (TOKEN_QUERY_REGEX.test(urlStr)) return true;
   if (/\/token\/[^/]+\//i.test(urlStr)) return true;
+  try {
+    const parsed = new URL(urlStr);
+    const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+    if (/(?:^|[^a-z0-9])play(?:[^a-z0-9]|$)/i.test(pathAndQuery)) return true;
+    if (/\/play/i.test(parsed.pathname)) return true;
+    if (/(?:^|[.-])play(?:[.-]|\d|$)/i.test(parsed.hostname)) return true;
+  } catch {
+    if (/(?:^|[^a-z0-9])play(?:[^a-z0-9]|$)/i.test(urlStr)) return true;
+  }
   return false;
 }
 
