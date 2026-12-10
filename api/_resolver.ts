@@ -176,7 +176,7 @@ export async function inspectRedirectChain(rawUrl: string, maxHops: number = 4):
                 try { await reader.cancel(); } catch {}
                 if (snippet.includes('#EXTM3U')) {
                   const lines = snippet.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                  const targetLine = lines.find(l => !l.startsWith('#') && !/\.ts(\?|$)/i.test(l));
+                  const targetLine = lines.find(l => !l.startsWith('#') && !/\.(ts|m4s|mp4|mkv|avi|mov)(\?|$)/i.test(l));
                   if (targetLine) {
                     const resolvedLine = new URL(targetLine, current).toString();
                     if (resolvedLine !== current) {

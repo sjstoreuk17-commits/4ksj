@@ -164,11 +164,16 @@ export default function App() {
     setShowRecentPosterModal(true);
   };
 
-  // Live TV Center-Link Redirect Scanner State
+  // Universal Center-Link Redirect Scanner State (Live TV, Movies, Web Series)
   const [showCenterScanner, setShowCenterScanner] = useState(false);
+  const [centerScannerMediaType, setCenterScannerMediaType] = useState<'live' | 'movies' | 'series'>('live');
   const [centerScannerCatId, setCenterScannerCatId] = useState<string | null>(null);
 
-  const openCenterScanner = (catId: string | null = null) => {
+  const openCenterScanner = (
+    mediaType: 'live' | 'movies' | 'series' = 'live',
+    catId: string | null = null
+  ) => {
+    setCenterScannerMediaType(mediaType);
     setCenterScannerCatId(catId);
     setShowCenterScanner(true);
   };
@@ -318,18 +323,21 @@ export default function App() {
 
         const movies: XtreamStream[] = playlist.entries
           .filter(e => e.type === 'movie' || (playlist.entries.filter(x => x.type !== 'unknown').length === 0 && e.type === 'unknown'))
-          .map((e, i) => ({
-            num: i + 1,
-            name: e.name,
-            stream_type: 'movie',
-            stream_id: e.id,
-            stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
-            category_id: e.group,
-            container_extension: 'ts',
-            direct_source: e.url,
-            rating: '', rating_5_0: 0, added: '',
-            custom_sid: ''
-          }));
+          .map((e, i) => {
+            const urlExtMatch = e.url.split('?')[0].match(/\.(mp4|mkv|avi|mov|wmv|flv|mpg|mpeg|m4v|webm|ts|m3u8)$/i);
+            return {
+              num: i + 1,
+              name: e.name,
+              stream_type: 'movie',
+              stream_id: e.id,
+              stream_icon: normalizeImageUrl(e.logo || '', m3uUrl),
+              category_id: e.group,
+              container_extension: urlExtMatch ? urlExtMatch[1].toLowerCase() : '',
+              direct_source: e.url,
+              rating: '', rating_5_0: 0, added: '',
+              custom_sid: ''
+            };
+          });
         setCurrentStreams(movies);
       } else {
         setVodCats([]);
@@ -368,12 +376,13 @@ export default function App() {
           const epMatch = e.name.match(/[eE](\d+)/);
           const epNum = epMatch ? parseInt(epMatch[1]) : series.localEpisodes!.length + 1;
           
+          const urlExtMatch = e.url.split('?')[0].match(/\.(mp4|mkv|avi|mov|wmv|flv|mpg|mpeg|m4v|webm|ts|m3u8)$/i);
           series.localEpisodes!.push({
             id: e.id,
             episode_num: epNum,
             season: 1,
             title: e.name,
-            container_extension: 'ts',
+            container_extension: urlExtMatch ? urlExtMatch[1].toLowerCase() : '',
             info: { duration: '', movie_image: normalizeImageUrl(e.logo || '', m3uUrl), plot: '', rating: '', release_date: '' },
             raw_url: e.url
           } as any);
@@ -1773,7 +1782,13 @@ export default function App() {
                             <Zap className="w-5 h-5 lg:w-6 lg:h-6 text-yellow-400" />
                             <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Recently Cracked Movies (Unlimited)</h3>
                           </div>
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            <button
+                              onClick={() => openCenterScanner('movies', 'all')}
+                              className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black px-2.5 py-1 text-[#00FF00] transition-all"
+                            >
+                              <GitBranch className="w-3 h-3" /> Center Link Scanner
+                            </button>
                             <button
                               id="home-movie-hourly-poster-btn"
                               onClick={() => openRecentPosterGenerator('movie')}
@@ -1822,7 +1837,13 @@ export default function App() {
                             <BarChart3 className="w-5 h-5 lg:w-6 lg:h-6" />
                             <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Recently Added Web Series (Unlimited)</h3>
                           </div>
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2.5 flex-wrap">
+                            <button
+                              onClick={() => openCenterScanner('series', 'all')}
+                              className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-cyan-400/60 bg-cyan-400/10 hover:bg-cyan-400 hover:text-black px-2.5 py-1 text-cyan-300 transition-all"
+                            >
+                              <GitBranch className="w-3 h-3" /> Center Link Scanner
+                            </button>
                             <button
                               id="home-series-hourly-poster-btn"
                               onClick={() => openRecentPosterGenerator('series')}
@@ -1877,7 +1898,7 @@ export default function App() {
                             </div>
                             <div className="flex items-center gap-2.5 flex-wrap">
                               <button
-                                onClick={() => openCenterScanner('all')}
+                                onClick={() => openCenterScanner('live', 'all')}
                                 className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black px-2.5 py-1 text-[#00FF00] transition-all"
                               >
                                 <GitBranch className="w-3 h-3" /> Center Link Scanner
@@ -1927,9 +1948,9 @@ export default function App() {
                             </h3>
                             
                             <div className="flex flex-wrap items-center gap-2.5">
-                              {currentView === 'live' && (
+                              {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
                                 <button
-                                  onClick={() => openCenterScanner('all')}
+                                  onClick={() => openCenterScanner(currentView, 'all')}
                                   className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
                                 >
                                   <GitBranch className="w-3.5 h-3.5" /> CENTER_LINK_SCANNER
@@ -2004,19 +2025,23 @@ export default function App() {
                                       </span>
                                     </div>
 
-                                    {/* Direct Single-Category Scan Action for Live TV */}
-                                    {currentView === 'live' && (
+                                    {/* Direct Single-Category Scan Action for Live TV, Movies & Web Series */}
+                                    {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
                                       <button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          openCenterScanner(cat.category_id);
+                                          openCenterScanner(currentView, cat.category_id);
                                         }}
                                         className="mt-2.5 w-full py-1 px-2 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] text-[#00FF00] hover:text-black rounded text-[8.5px] font-mono font-black uppercase flex items-center justify-center gap-1 transition-all"
                                         title={`Scan ${cat.category_name} for shifted center links`}
                                       >
                                         <GitBranch className="w-2.5 h-2.5" />
-                                        <span>{cat.category_id === 'all' ? 'SCAN ALL LIVE' : 'SCAN CATEGORY'}</span>
+                                        <span>
+                                          {cat.category_id === 'all'
+                                            ? `SCAN ALL ${currentView === 'movies' ? 'MOVIES' : currentView === 'series' ? 'SERIES' : 'LIVE'}`
+                                            : 'SCAN CATEGORY'}
+                                        </span>
                                       </button>
                                     )}
                                   </div>
@@ -2054,16 +2079,20 @@ export default function App() {
                               </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 lg:gap-4">
-                              {currentView === 'live' ? (
+                              {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
                                 <button
                                   id="cat-center-scanner-btn"
-                                  onClick={() => openCenterScanner(selectedCategory)}
+                                  onClick={() => openCenterScanner(currentView, selectedCategory)}
                                   className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
-                                  title="Scan this category or all Live TV channels for shifted center links"
+                                  title="Scan this category or full catalog for shifted center links"
                                 >
-                                  <GitBranch className="w-3 h-3" /> {selectedCategory === 'all' ? 'SCAN_ALL_LIVE_TV' : 'SCAN_THIS_CATEGORY'}
+                                  <GitBranch className="w-3 h-3" />{' '}
+                                  {selectedCategory === 'all'
+                                    ? `SCAN_ALL_${currentView.toUpperCase()}`
+                                    : 'SCAN_THIS_CATEGORY'}
                                 </button>
-                              ) : (
+                              )}
+                              {currentView !== 'live' && (
                                 <button
                                   id="cat-hourly-poster-btn"
                                   onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
@@ -2379,9 +2408,14 @@ export default function App() {
           <LiveCenterScannerModal
             isOpen={showCenterScanner}
             onClose={() => setShowCenterScanner(false)}
+            initialMediaType={centerScannerMediaType}
+            initialCategoryId={centerScannerCatId}
             channels={currentLive}
             categories={liveCats}
-            initialCategoryId={centerScannerCatId}
+            movies={currentStreams}
+            vodCategories={vodCats}
+            seriesList={currentSeries}
+            seriesCategories={seriesCats}
             xtream={xtream}
             auth={auth}
             m3uUrl={m3uUrl}

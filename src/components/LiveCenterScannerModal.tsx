@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import {
   X,
   Radio,
+  Film,
+  Tv,
   Play,
   Pause,
   Square,
@@ -20,7 +22,7 @@ import {
   GitBranch,
   Hash
 } from 'lucide-react';
-import { XtreamAuth, XtreamCategory, XtreamStream } from '../types';
+import { XtreamAuth, XtreamCategory, XtreamStream, XtreamSeries, XtreamEpisode } from '../types';
 import { XtreamService } from '../lib/xtreamService';
 import { copyToClipboard } from '../lib/m3uParser';
 import {
@@ -30,14 +32,49 @@ import {
   CenterLinkAnalysis
 } from '../services/proxyEngine';
 
+export type ScannerMediaType = 'live' | 'movies' | 'series';
+
+type StreamFormatMode =
+  | 'all'
+  | 'all_video'
+  | 'none'
+  | 'm3u8'
+  | 'ts'
+  | 'mkv'
+  | 'mp4'
+  | 'native';
+
+const ALL_VIDEO_EXTENSIONS = [
+  'mkv',
+  'mp4',
+  'avi',
+  'mov',
+  'm4v',
+  'webm',
+  'flv',
+  'mpg',
+  'mpeg',
+  'wmv',
+  'ts',
+  'm3u8'
+];
+
+const VIDEO_EXT_STRIP_REGEX = /\.(mp4|mkv|avi|mov|wmv|flv|mpg|mpeg|m4v|webm|ts|m3u8)(\?.*)?$/i;
+
 interface VariantScanResult {
   formatLabel: string;
   analysis: CenterLinkAnalysis;
 }
 
-interface ScannedChannelReport {
-  channel: XtreamStream;
+interface ScannedTargetMeta {
+  id: string | number;
+  name: string;
+  icon: string;
   categoryName: string;
+}
+
+interface ScannedMediaReport {
+  target: ScannedTargetMeta;
   winningFormat: string;
   analysis: CenterLinkAnalysis;
   variants: VariantScanResult[];
@@ -46,9 +83,14 @@ interface ScannedChannelReport {
 interface LiveCenterScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialMediaType?: ScannerMediaType;
+  initialCategoryId?: string | null;
   channels: XtreamStream[];
   categories: XtreamCategory[];
-  initialCategoryId?: string | null;
+  movies?: XtreamStream[];
+  vodCategories?: XtreamCategory[];
+  seriesList?: XtreamSeries[];
+  seriesCategories?: XtreamCategory[];
   xtream: XtreamService | null;
   auth: XtreamAuth;
   m3uUrl: string;
@@ -59,35 +101,25 @@ interface LiveCenterScannerModalProps {
 export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   isOpen,
   onClose,
+  initialMediaType = 'live',
+  initialCategoryId,
   channels,
   categories,
-  initialCategoryId,
+  movies = [],
+  vodCategories = [],
+  seriesList = [],
+  seriesCategories = [],
   xtream,
   auth,
   m3uUrl,
   isM3UMode,
   addLog
 }) => {
-  const realCategories = useMemo(
-    () => categories.filter(c => c.category_id !== 'all' && c.category_id !== 'recently_added'),
-    [categories]
-  );
-
-  const hasValidInitialCat =
-    Boolean(initialCategoryId) &&
-    initialCategoryId !== 'all' &&
-    initialCategoryId !== 'recently_added' &&
-    realCategories.some(c => String(c.category_id) === String(initialCategoryId));
-
-  const [scanScope, setScanScope] = useState<'single_category' | 'all_live'>(
-    hasValidInitialCat ? 'single_category' : 'all_live'
-  );
-  const [selectedCatId, setSelectedCatId] = useState<string>(
-    hasValidInitialCat
-      ? String(initialCategoryId)
-      : realCategories[0]?.category_id || ''
-  );
-  const [streamFormat, setStreamFormat] = useState<'all' | 'none' | 'm3u8' | 'ts'>('all');
+  const [mediaType, setMediaType] = useState<ScannerMediaType>(initialMediaType);
+  const [scanScope, setScanScope] = useState<'single_category' | 'all_items'>('all_items');
+  const [selectedCatId, setSelectedCatId] = useState<string>('');
+  const [streamFormat, setStreamFormat] = useState<StreamFormatMode>('all');
+  const [seriesScanDepth, setSeriesScanDepth] = useState<'first_ep' | 'all_eps'>('first_ep');
   const [scanSpeed, setScanSpeed] = useState<'turbo' | 'normal' | 'safe'>('turbo');
   const [requireCredsInCenter, setRequireCredsInCenter] = useState<boolean>(true);
   const [onlyChangedCreds, setOnlyChangedCreds] = useState<boolean>(false);
@@ -97,7 +129,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   const [scannedCount, setScannedCount] = useState(0);
   const [totalTargetCount, setTotalTargetCount] = useState(0);
   const [scanElapsedSec, setScanElapsedSec] = useState(0);
-  const [results, setResults] = useState<ScannedChannelReport[]>([]);
+  const [results, setResults] = useState<ScannedMediaReport[]>([]);
 
   const [activeTab, setActiveTab] = useState<'center' | 'domain_shifts' | 'same' | 'errors'>('center');
   const [selectedDomainFilter, setSelectedDomainFilter] = useState<string | null>(null);
@@ -109,29 +141,70 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   const abortFlagRef = useRef(false);
   const pauseFlagRef = useRef(false);
 
-  // Reset scope when modal opens with a specific category
-  useEffect(() => {
-    if (isOpen) {
-      const validInit =
-        Boolean(initialCategoryId) &&
-        initialCategoryId !== 'all' &&
-        initialCategoryId !== 'recently_added' &&
-        realCategories.some(c => String(c.category_id) === String(initialCategoryId));
+  const activeRawCategories = useMemo(() => {
+    if (mediaType === 'movies') return vodCategories;
+    if (mediaType === 'series') return seriesCategories;
+    return categories;
+  }, [mediaType, categories, vodCategories, seriesCategories]);
 
-      if (validInit && initialCategoryId) {
-        setScanScope('single_category');
-        setSelectedCatId(String(initialCategoryId));
-      } else {
-        setScanScope('all_live');
-        if (!selectedCatId && realCategories.length > 0) {
-          setSelectedCatId(String(realCategories[0].category_id));
-        }
-      }
+  const realCategories = useMemo(
+    () => activeRawCategories.filter(c => c.category_id !== 'all' && c.category_id !== 'recently_added'),
+    [activeRawCategories]
+  );
+
+  // Sync mediaType & initial category when modal opens
+  useEffect(() => {
+    if (!isOpen) {
+      abortFlagRef.current = true;
+      return;
     }
+
+    const startType: ScannerMediaType =
+      initialMediaType === 'movies' || initialMediaType === 'series' ? initialMediaType : 'live';
+    setMediaType(startType);
+    setStreamFormat('all');
+
+    const typeCats =
+      (startType === 'movies' ? vodCategories : startType === 'series' ? seriesCategories : categories).filter(
+        c => c.category_id !== 'all' && c.category_id !== 'recently_added'
+      );
+
+    const validInit =
+      Boolean(initialCategoryId) &&
+      initialCategoryId !== 'all' &&
+      (initialCategoryId === 'recently_added' ||
+        typeCats.some(c => String(c.category_id) === String(initialCategoryId)));
+
+    if (validInit && initialCategoryId) {
+      setScanScope('single_category');
+      setSelectedCatId(String(initialCategoryId));
+    } else {
+      setScanScope('all_items');
+      setSelectedCatId(typeCats[0]?.category_id ? String(typeCats[0].category_id) : '');
+    }
+
     return () => {
       abortFlagRef.current = true;
     };
-  }, [isOpen, initialCategoryId, realCategories]);
+  }, [isOpen, initialMediaType, initialCategoryId, categories, vodCategories, seriesCategories]);
+
+  // Keep selectedCatId valid when user switches mediaType inside modal
+  const handleSwitchMediaType = (nextType: ScannerMediaType) => {
+    if (isScanning) return;
+    setMediaType(nextType);
+    setStreamFormat('all');
+    setResults([]);
+    setScannedCount(0);
+    setTotalTargetCount(0);
+    setScanElapsedSec(0);
+    setSelectedDomainFilter(null);
+    setActiveTab('center');
+
+    const nextCats = (nextType === 'movies' ? vodCategories : nextType === 'series' ? seriesCategories : categories).filter(
+      c => c.category_id !== 'all' && c.category_id !== 'recently_added'
+    );
+    setSelectedCatId(nextCats[0]?.category_id ? String(nextCats[0].category_id) : '');
+  };
 
   // Track elapsed scan time
   useEffect(() => {
@@ -145,74 +218,180 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   // Count per category for dropdown display
   const categoryCountMap = useMemo(() => {
     const map = new Map<string, number>();
-    channels.forEach(ch => {
-      const cid = String(ch.category_id || '');
+    const sourceList = mediaType === 'movies' ? movies : mediaType === 'series' ? seriesList : channels;
+    sourceList.forEach(item => {
+      const cid = String(item.category_id || '');
       map.set(cid, (map.get(cid) || 0) + 1);
     });
     return map;
-  }, [channels]);
+  }, [mediaType, channels, movies, seriesList]);
 
-  const targetChannels = useMemo(() => {
-    if (scanScope === 'all_live') return channels;
-    return channels.filter(ch => String(ch.category_id) === String(selectedCatId));
-  }, [channels, scanScope, selectedCatId]);
+  const targetStreamItems = useMemo(() => {
+    if (mediaType === 'series') return [] as XtreamStream[];
+    const list = mediaType === 'movies' ? movies : channels;
+    if (scanScope === 'all_items') return list;
+    if (selectedCatId === 'recently_added') {
+      return [...list].sort((a, b) => Number(b.added || b.stream_id || 0) - Number(a.added || a.stream_id || 0)).slice(0, 200);
+    }
+    return list.filter(item => String(item.category_id) === String(selectedCatId));
+  }, [mediaType, channels, movies, scanScope, selectedCatId]);
 
-  const getBaseNoExtUrl = (ch: XtreamStream): string => {
-    if (isM3UMode && ch.direct_source) {
-      return ch.direct_source.replace(/\.(m3u8|ts)(\?.*)?$/i, '$2');
+  const targetSeriesItems = useMemo(() => {
+    if (mediaType !== 'series') return [] as XtreamSeries[];
+    if (scanScope === 'all_items') return seriesList;
+    if (selectedCatId === 'recently_added') {
+      return [...seriesList]
+        .sort((a, b) => Number(b.last_modified || b.series_id || 0) - Number(a.last_modified || a.series_id || 0))
+        .slice(0, 200);
     }
-    if (xtream) {
-      const sample = xtream.generateM3ULink(ch.stream_id, 'ts', 'live');
-      return sample.replace(/\.ts(\?.*)?$/i, '$1');
-    }
-    if (auth?.url && auth?.username && auth?.password) {
-      const cleanBase = auth.url.replace(/\/+$/, '');
-      return `${cleanBase}/live/${auth.username}/${auth.password}/${ch.stream_id}`;
-    }
-    return ch.direct_source || '';
+    return seriesList.filter(s => String(s.category_id) === String(selectedCatId));
+  }, [mediaType, seriesList, scanScope, selectedCatId]);
+
+  const totalScopeItemCount = mediaType === 'series' ? targetSeriesItems.length : targetStreamItems.length;
+
+  const getCategoryName = (catId: string): string => {
+    if (catId === 'recently_added') return 'RECENTLY ADDED';
+    const found = activeRawCategories.find(c => String(c.category_id) === String(catId));
+    if (found) return found.category_name;
+    return mediaType === 'movies' ? catId || 'MOVIES' : mediaType === 'series' ? catId || 'WEB_SERIES' : catId || 'LIVE_TV';
   };
 
-  const getChannelEntryVariants = (ch: XtreamStream): { formatLabel: string; url: string }[] => {
-    if (isM3UMode && ch.direct_source) {
-      const raw = ch.direct_source;
-      const isXtreamPattern = /\/\d+(?:\.(m3u8|ts))?(\?.*)?$/i.test(raw);
-      if (streamFormat === 'all' && isXtreamPattern) {
-        const cleanBase = raw.split('?')[0].replace(/\.(m3u8|ts)$/i, '');
-        const q = raw.includes('?') ? `?${raw.split('?')[1]}` : '';
-        const list = [
-          { formatLabel: 'NO_EXT', url: `${cleanBase}${q}` },
-          { formatLabel: '.M3U8', url: `${cleanBase}.m3u8${q}` },
-          { formatLabel: '.TS', url: `${cleanBase}.ts${q}` }
-        ];
-        return list;
+  const buildStreamUrlVariants = (
+    rawOrBaseUrl: string,
+    nativeExtRaw: string | undefined,
+    typeForProbe: ScannerMediaType
+  ): { formatLabel: string; url: string }[] => {
+    if (!rawOrBaseUrl) return [];
+
+    // Strip any trailing video extension while preserving query string
+    const qIndex = rawOrBaseUrl.indexOf('?');
+    const pathPart = qIndex >= 0 ? rawOrBaseUrl.slice(0, qIndex) : rawOrBaseUrl;
+    const queryPart = qIndex >= 0 ? rawOrBaseUrl.slice(qIndex) : '';
+    const extMatch = pathPart.match(VIDEO_EXT_STRIP_REGEX);
+    const detectedUrlExt = extMatch ? extMatch[1].toLowerCase() : '';
+    const baseNoExt = pathPart.replace(VIDEO_EXT_STRIP_REGEX, '');
+
+    const cleanNativeExt = (nativeExtRaw || detectedUrlExt || '').replace(/^\./, '').toLowerCase();
+
+    const list: { formatLabel: string; url: string }[] = [];
+    const seen = new Set<string>();
+    const pushVariant = (label: string, ext: string) => {
+      const fullUrl = ext ? `${baseNoExt}.${ext}${queryPart}` : `${baseNoExt}${queryPart}`;
+      if (!seen.has(fullUrl)) {
+        seen.add(fullUrl);
+        list.push({ formatLabel: label, url: fullUrl });
       }
-      if (streamFormat !== 'all' && isXtreamPattern) {
-        const cleanBase = raw.split('?')[0].replace(/\.(m3u8|ts)$/i, '');
-        const q = raw.includes('?') ? `?${raw.split('?')[1]}` : '';
-        if (streamFormat === 'none') return [{ formatLabel: 'NO_EXT', url: `${cleanBase}${q}` }];
-        if (streamFormat === 'm3u8') return [{ formatLabel: '.M3U8', url: `${cleanBase}.m3u8${q}` }];
-        return [{ formatLabel: '.TS', url: `${cleanBase}.ts${q}` }];
+    };
+
+    if (typeForProbe === 'live') {
+      if (streamFormat === 'all') {
+        pushVariant('NO_EXT', '');
+        pushVariant('.M3U8', 'm3u8');
+        pushVariant('.TS', 'ts');
+      } else if (streamFormat === 'none') {
+        pushVariant('NO_EXT', '');
+      } else if (streamFormat === 'm3u8') {
+        pushVariant('.M3U8', 'm3u8');
+      } else if (streamFormat === 'ts') {
+        pushVariant('.TS', 'ts');
+      } else {
+        pushVariant('NO_EXT', '');
+        pushVariant('.M3U8', 'm3u8');
+        pushVariant('.TS', 'ts');
       }
-      return [{ formatLabel: 'M3U', url: raw }];
+      return list;
     }
 
-    const baseNoExt = getBaseNoExtUrl(ch);
-    if (!baseNoExt) return [];
-
+    // Movies & Web Series formats
     if (streamFormat === 'all') {
-      return [
-        { formatLabel: 'NO_EXT', url: baseNoExt },
-        { formatLabel: '.M3U8', url: `${baseNoExt}.m3u8` },
-        { formatLabel: '.TS', url: `${baseNoExt}.ts` }
-      ];
+      pushVariant('NO_EXT', '');
+      pushVariant('.MKV', 'mkv');
+      pushVariant('.MP4', 'mp4');
+      if (cleanNativeExt && cleanNativeExt !== 'mkv' && cleanNativeExt !== 'mp4') {
+        pushVariant(`.${cleanNativeExt.toUpperCase()}`, cleanNativeExt);
+      }
+      return list;
     }
+
+    if (streamFormat === 'all_video') {
+      pushVariant('NO_EXT', '');
+      if (cleanNativeExt) {
+        pushVariant(`.${cleanNativeExt.toUpperCase()}`, cleanNativeExt);
+      }
+      for (const ext of ALL_VIDEO_EXTENSIONS) {
+        pushVariant(`.${ext.toUpperCase()}`, ext);
+      }
+      return list;
+    }
+
+    if (streamFormat === 'native') {
+      if (cleanNativeExt) {
+        pushVariant(`.${cleanNativeExt.toUpperCase()}`, cleanNativeExt);
+      } else {
+        pushVariant('NO_EXT', '');
+      }
+      return list;
+    }
+
     if (streamFormat === 'none') {
-      return [{ formatLabel: 'NO_EXT', url: baseNoExt }];
+      pushVariant('NO_EXT', '');
+      return list;
     }
-    if (streamFormat === 'm3u8') {
-      return [{ formatLabel: '.M3U8', url: `${baseNoExt}.m3u8` }];
+
+    if (streamFormat === 'mkv') {
+      pushVariant('.MKV', 'mkv');
+      return list;
     }
-    return [{ formatLabel: '.TS', url: `${baseNoExt}.ts` }];
+
+    if (streamFormat === 'mp4') {
+      pushVariant('.MP4', 'mp4');
+      return list;
+    }
+
+    pushVariant('NO_EXT', '');
+    return list;
+  };
+
+  const getEntryVariantsForStream = (
+    item: XtreamStream,
+    typeForProbe: 'live' | 'movies'
+  ): { formatLabel: string; url: string }[] => {
+    if (isM3UMode && item.direct_source) {
+      return buildStreamUrlVariants(item.direct_source, item.container_extension, typeForProbe);
+    }
+
+    const typePath = typeForProbe === 'movies' ? 'movie' : 'live';
+    let baseNoExt = '';
+    if (xtream) {
+      const sample = xtream.generateM3ULink(item.stream_id, item.container_extension || 'mp4', typePath);
+      baseNoExt = sample.replace(VIDEO_EXT_STRIP_REGEX, '');
+    } else if (auth?.url && auth?.username && auth?.password) {
+      const cleanBase = auth.url.replace(/\/+$/, '');
+      baseNoExt = `${cleanBase}/${typePath}/${auth.username}/${auth.password}/${item.stream_id}`;
+    } else if (item.direct_source) {
+      baseNoExt = item.direct_source.replace(VIDEO_EXT_STRIP_REGEX, '');
+    }
+
+    if (!baseNoExt) return [];
+    return buildStreamUrlVariants(baseNoExt, item.container_extension, typeForProbe);
+  };
+
+  const getEntryVariantsForEpisode = (ep: XtreamEpisode & { raw_url?: string }): { formatLabel: string; url: string }[] => {
+    if (isM3UMode && ep.raw_url) {
+      return buildStreamUrlVariants(ep.raw_url, ep.container_extension, 'series');
+    }
+
+    let baseNoExt = '';
+    if (xtream) {
+      const sample = xtream.generateM3ULink(ep.id, ep.container_extension || 'mp4', 'series');
+      baseNoExt = sample.replace(VIDEO_EXT_STRIP_REGEX, '');
+    } else if (auth?.url && auth?.username && auth?.password) {
+      const cleanBase = auth.url.replace(/\/+$/, '');
+      baseNoExt = `${cleanBase}/series/${auth.username}/${auth.password}/${ep.id}`;
+    }
+
+    if (!baseNoExt) return [];
+    return buildStreamUrlVariants(baseNoExt, ep.container_extension, 'series');
   };
 
   const pickBestVariant = (variants: VariantScanResult[]): VariantScanResult => {
@@ -227,13 +406,23 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     return variants[0];
   };
 
-  const getCategoryName = (catId: string): string => {
-    const found = categories.find(c => String(c.category_id) === String(catId));
-    return found ? found.category_name : catId || 'LIVE_TV';
+  const inspectUrlsChunked = async (urls: string[]) => {
+    const MAX_PER_REQUEST = 24;
+    if (urls.length <= MAX_PER_REQUEST) {
+      return inspectRedirectChainBatch(urls);
+    }
+    const allResults: Awaited<ReturnType<typeof inspectRedirectChainBatch>> = [];
+    for (let i = 0; i < urls.length; i += MAX_PER_REQUEST) {
+      if (abortFlagRef.current) break;
+      const slice = urls.slice(i, i + MAX_PER_REQUEST);
+      const res = await inspectRedirectChainBatch(slice);
+      allResults.push(...res);
+    }
+    return allResults;
   };
 
   const startScan = async () => {
-    if (targetChannels.length === 0) return;
+    if (totalScopeItemCount === 0) return;
 
     abortFlagRef.current = false;
     pauseFlagRef.current = false;
@@ -242,15 +431,16 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     setResults([]);
     setScannedCount(0);
     setScanElapsedSec(0);
-    setTotalTargetCount(targetChannels.length);
+    setTotalTargetCount(totalScopeItemCount);
     setSelectedDomainFilter(null);
     setActiveTab('center');
 
+    const typeLabel = mediaType === 'movies' ? 'MOVIES' : mediaType === 'series' ? 'WEB_SERIES' : 'LIVE_TV';
     const scopeLabel =
-      scanScope === 'all_live'
-        ? `ALL LIVE TV (${targetChannels.length} CH)`
-        : `CATEGORY [${getCategoryName(selectedCatId)}] (${targetChannels.length} CH)`;
-    addLog(`CENTER_SCAN_START [${streamFormat.toUpperCase()} | ${scanSpeed.toUpperCase()}]: ${scopeLabel}`);
+      scanScope === 'all_items'
+        ? `ALL ${typeLabel} (${totalScopeItemCount})`
+        : `CATEGORY [${getCategoryName(selectedCatId)}] (${totalScopeItemCount})`;
+    addLog(`CENTER_SCAN_START [${typeLabel} | ${streamFormat.toUpperCase()} | ${scanSpeed.toUpperCase()}]: ${scopeLabel}`);
 
     const loginContext = {
       loginUrl: isM3UMode ? m3uUrl : auth?.url || '',
@@ -258,24 +448,236 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
       password: auth?.password || ''
     };
 
+    const approxVariantsPerItem =
+      streamFormat === 'all_video'
+        ? 12
+        : streamFormat === 'all'
+        ? 3
+        : 1;
+
+    const targetUrlsPerBatch = scanSpeed === 'turbo' ? 24 : scanSpeed === 'normal' ? 15 : 9;
+    const computedBatchSize = Math.max(1, Math.floor(targetUrlsPerBatch / approxVariantsPerItem));
     const batchSize =
-      scanSpeed === 'turbo'
-        ? streamFormat === 'all' ? 8 : 16
-        : scanSpeed === 'normal'
-        ? streamFormat === 'all' ? 5 : 10
-        : streamFormat === 'all' ? 3 : 6;
+      mediaType === 'series' && seriesScanDepth === 'all_eps'
+        ? Math.min(computedBatchSize, 3)
+        : computedBatchSize;
 
     const parallelWorkers = scanSpeed === 'turbo' ? 3 : scanSpeed === 'normal' ? 2 : 1;
 
-    const channelChunks: XtreamStream[][] = [];
-    for (let i = 0; i < targetChannels.length; i += batchSize) {
-      channelChunks.push(targetChannels.slice(i, i + batchSize));
+    if (mediaType === 'series') {
+      const seriesChunks: XtreamSeries[][] = [];
+      for (let i = 0; i < targetSeriesItems.length; i += batchSize) {
+        seriesChunks.push(targetSeriesItems.slice(i, i + batchSize));
+      }
+
+      let nextChunkIdx = 0;
+      let processedSeries = 0;
+
+      const runSeriesWorker = async () => {
+        while (!abortFlagRef.current) {
+          while (pauseFlagRef.current && !abortFlagRef.current) {
+            await new Promise(r => setTimeout(r, 200));
+          }
+          if (abortFlagRef.current) break;
+
+          const chunkIdx = nextChunkIdx++;
+          if (chunkIdx >= seriesChunks.length) break;
+
+          const batch = seriesChunks[chunkIdx];
+
+          // Resolve episodes for each series in this batch
+          const resolvedBatch = await Promise.all(
+            batch.map(async (s): Promise<{ series: XtreamSeries; episodes: (XtreamEpisode & { raw_url?: string })[]; errMsg?: string }> => {
+              try {
+                let eps: (XtreamEpisode & { raw_url?: string })[] = [];
+                if (isM3UMode && Array.isArray((s as any).localEpisodes)) {
+                  eps = [...(s as any).localEpisodes];
+                } else if (xtream) {
+                  const info = await xtream.getSeriesInfo(s.series_id);
+                  if (info && info.episodes) {
+                    eps = (Object.values(info.episodes) as XtreamEpisode[][]).flat();
+                  }
+                }
+                eps.sort((a, b) => (a.season - b.season) || (a.episode_num - b.episode_num));
+                if (seriesScanDepth === 'first_ep' && eps.length > 0) {
+                  eps = [eps[0]];
+                }
+                if (eps.length === 0) {
+                  return { series: s, episodes: [], errMsg: 'No episodes returned by panel' };
+                }
+                return { series: s, episodes: eps };
+              } catch (e: any) {
+                return { series: s, episodes: [], errMsg: e?.message || 'Failed to load series episodes' };
+              }
+            })
+          );
+
+          if (abortFlagRef.current) break;
+
+          // Build probe targets per episode
+          const episodeTargets: { meta: ScannedTargetMeta; variants: { formatLabel: string; url: string }[] }[] = [];
+          const errorReports: ScannedMediaReport[] = [];
+
+          resolvedBatch.forEach(({ series, episodes, errMsg }) => {
+            const catName = getCategoryName(series.category_id);
+            if (episodes.length === 0) {
+              const errAnalysis: CenterLinkAnalysis = {
+                originalUrl: '',
+                originalHost: '',
+                hops: [],
+                hopStatuses: [],
+                centerLink: null,
+                centerHost: null,
+                centerUsername: null,
+                centerPassword: null,
+                credsChanged: false,
+                finalUrl: '',
+                finalHost: '',
+                hasTokenFinal: false,
+                hasUserPassInCenter: false,
+                domainChanged: false,
+                status: 'error',
+                error: errMsg || 'No episodes'
+              };
+              errorReports.push({
+                target: {
+                  id: series.series_id,
+                  name: series.name,
+                  icon: series.cover || '',
+                  categoryName: catName
+                },
+                winningFormat: 'ERR',
+                analysis: errAnalysis,
+                variants: []
+              });
+              return;
+            }
+
+            episodes.forEach(ep => {
+              const sTag = ep.season < 10 ? `S0${ep.season}` : `S${ep.season}`;
+              const eTag = ep.episode_num < 10 ? `E0${ep.episode_num}` : `E${ep.episode_num}`;
+              const epLabel = `${series.name} [${sTag}${eTag}]`;
+              const variants = getEntryVariantsForEpisode(ep);
+              episodeTargets.push({
+                meta: {
+                  id: ep.id,
+                  name: epLabel,
+                  icon: ep.info?.movie_image || series.cover || '',
+                  categoryName: catName
+                },
+                variants
+              });
+            });
+          });
+
+          const probeTasks: { targetIdx: number; formatLabel: string; url: string }[] = [];
+          episodeTargets.forEach((et, targetIdx) => {
+            et.variants.forEach(v => {
+              probeTasks.push({ targetIdx, formatLabel: v.formatLabel, url: v.url });
+            });
+          });
+
+          const batchReports: ScannedMediaReport[] = [...errorReports];
+
+          if (probeTasks.length > 0) {
+            try {
+              const inspections = await inspectUrlsChunked(probeTasks.map(t => t.url));
+              const perTargetVariants: VariantScanResult[][] = episodeTargets.map(() => []);
+
+              probeTasks.forEach((task, flatIdx) => {
+                const inspection = inspections[flatIdx] || {
+                  originalUrl: task.url,
+                  hops: [],
+                  hopStatuses: [],
+                  error: 'No response'
+                };
+                const analysis = analyzeCenterLink(inspection, loginContext);
+                perTargetVariants[task.targetIdx].push({
+                  formatLabel: task.formatLabel,
+                  analysis
+                });
+              });
+
+              episodeTargets.forEach((et, idx) => {
+                const variants = perTargetVariants[idx];
+                if (variants.length === 0) return;
+                const winner = pickBestVariant(variants);
+                batchReports.push({
+                  target: et.meta,
+                  winningFormat: winner.formatLabel,
+                  analysis: winner.analysis,
+                  variants
+                });
+              });
+            } catch (err: any) {
+              episodeTargets.forEach(et => {
+                const firstUrl = et.variants[0]?.url || '';
+                const fallbackAnalysis: CenterLinkAnalysis = {
+                  originalUrl: firstUrl,
+                  originalHost: '',
+                  hops: [],
+                  hopStatuses: [],
+                  centerLink: null,
+                  centerHost: null,
+                  centerUsername: null,
+                  centerPassword: null,
+                  credsChanged: false,
+                  finalUrl: firstUrl,
+                  finalHost: '',
+                  hasTokenFinal: false,
+                  hasUserPassInCenter: false,
+                  domainChanged: false,
+                  status: 'error',
+                  error: err?.message || 'Batch request failed'
+                };
+                batchReports.push({
+                  target: et.meta,
+                  winningFormat: et.variants[0]?.formatLabel || 'ERR',
+                  analysis: fallbackAnalysis,
+                  variants: et.variants.map(v => ({
+                    formatLabel: v.formatLabel,
+                    analysis: { ...fallbackAnalysis, originalUrl: v.url, finalUrl: v.url }
+                  }))
+                });
+              });
+            }
+          }
+
+          if (batchReports.length > 0) {
+            setResults(prev => [...prev, ...batchReports]);
+          }
+          processedSeries += batch.length;
+          setScannedCount(processedSeries);
+        }
+      };
+
+      const workers = Array.from(
+        { length: Math.min(parallelWorkers, seriesChunks.length) },
+        () => runSeriesWorker()
+      );
+      await Promise.all(workers);
+
+      setIsScanning(false);
+      setIsPaused(false);
+      if (abortFlagRef.current) {
+        addLog(`CENTER_SCAN_STOPPED: ${processedSeries}/${targetSeriesItems.length} SERIES SCANNED.`);
+      } else {
+        addLog(`CENTER_SCAN_COMPLETE: PROCESSED ${processedSeries} WEB SERIES.`);
+      }
+      return;
+    }
+
+    // LIVE TV or MOVIES flow
+    const streamType: 'live' | 'movies' = mediaType === 'movies' ? 'movies' : 'live';
+    const itemChunks: XtreamStream[][] = [];
+    for (let i = 0; i < targetStreamItems.length; i += batchSize) {
+      itemChunks.push(targetStreamItems.slice(i, i + batchSize));
     }
 
     let nextChunkIdx = 0;
     let processed = 0;
 
-    const runWorker = async () => {
+    const runStreamWorker = async () => {
       while (!abortFlagRef.current) {
         while (pauseFlagRef.current && !abortFlagRef.current) {
           await new Promise(r => setTimeout(r, 200));
@@ -283,13 +685,13 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
         if (abortFlagRef.current) break;
 
         const chunkIdx = nextChunkIdx++;
-        if (chunkIdx >= channelChunks.length) break;
+        if (chunkIdx >= itemChunks.length) break;
 
-        const batch = channelChunks[chunkIdx];
+        const batch = itemChunks[chunkIdx];
         const probeTasks: { chIdx: number; formatLabel: string; url: string }[] = [];
 
-        batch.forEach((ch, chIdx) => {
-          const variants = getChannelEntryVariants(ch);
+        batch.forEach((item, chIdx) => {
+          const variants = getEntryVariantsForStream(item, streamType);
           variants.forEach(v => {
             probeTasks.push({ chIdx, formatLabel: v.formatLabel, url: v.url });
           });
@@ -298,9 +700,9 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
         const batchUrls = probeTasks.map(t => t.url);
 
         try {
-          const inspections = await inspectRedirectChainBatch(batchUrls);
+          const inspections = await inspectUrlsChunked(batchUrls);
 
-          const perChannelVariants: VariantScanResult[][] = batch.map(() => []);
+          const perItemVariants: VariantScanResult[][] = batch.map(() => []);
           probeTasks.forEach((task, flatIdx) => {
             const inspection = inspections[flatIdx] || {
               originalUrl: task.url,
@@ -309,18 +711,22 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               error: 'No response'
             };
             const analysis = analyzeCenterLink(inspection, loginContext);
-            perChannelVariants[task.chIdx].push({
+            perItemVariants[task.chIdx].push({
               formatLabel: task.formatLabel,
               analysis
             });
           });
 
-          const batchReports: ScannedChannelReport[] = batch.map((ch, chIdx) => {
-            const variants = perChannelVariants[chIdx];
+          const batchReports: ScannedMediaReport[] = batch.map((item, chIdx) => {
+            const variants = perItemVariants[chIdx];
             const winner = pickBestVariant(variants);
             return {
-              channel: ch,
-              categoryName: getCategoryName(ch.category_id),
+              target: {
+                id: item.stream_id,
+                name: item.name,
+                icon: item.stream_icon || '',
+                categoryName: getCategoryName(item.category_id)
+              },
               winningFormat: winner.formatLabel,
               analysis: winner.analysis,
               variants
@@ -329,8 +735,8 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
 
           setResults(prev => [...prev, ...batchReports]);
         } catch (err: any) {
-          const errorReports: ScannedChannelReport[] = batch.map((ch) => {
-            const variants = getChannelEntryVariants(ch);
+          const errorReports: ScannedMediaReport[] = batch.map(item => {
+            const variants = getEntryVariantsForStream(item, streamType);
             const firstUrl = variants[0]?.url || '';
             const fallbackAnalysis: CenterLinkAnalysis = {
               originalUrl: firstUrl,
@@ -351,8 +757,12 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               error: err?.message || 'Batch request failed'
             };
             return {
-              channel: ch,
-              categoryName: getCategoryName(ch.category_id),
+              target: {
+                id: item.stream_id,
+                name: item.name,
+                icon: item.stream_icon || '',
+                categoryName: getCategoryName(item.category_id)
+              },
               winningFormat: variants[0]?.formatLabel || 'ERR',
               analysis: fallbackAnalysis,
               variants: variants.map(v => ({
@@ -370,17 +780,17 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     };
 
     const workers = Array.from(
-      { length: Math.min(parallelWorkers, channelChunks.length) },
-      () => runWorker()
+      { length: Math.min(parallelWorkers, itemChunks.length) },
+      () => runStreamWorker()
     );
     await Promise.all(workers);
 
     setIsScanning(false);
     setIsPaused(false);
     if (abortFlagRef.current) {
-      addLog(`CENTER_SCAN_STOPPED: ${processed}/${targetChannels.length} CHANNELS SCANNED.`);
+      addLog(`CENTER_SCAN_STOPPED: ${processed}/${targetStreamItems.length} ${typeLabel} SCANNED.`);
     } else {
-      addLog(`CENTER_SCAN_COMPLETE: PROCESSED ${processed} CHANNELS.`);
+      addLog(`CENTER_SCAN_COMPLETE: PROCESSED ${processed} ${typeLabel}.`);
     }
   };
 
@@ -421,7 +831,6 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     [results]
   );
 
-  // Unique center domains summary
   const discoveredCenterDomains = useMemo(() => {
     const map = new Map<string, number>();
     centerShiftedItems.forEach(item => {
@@ -432,7 +841,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   }, [centerShiftedItems]);
 
   const filteredReports = useMemo(() => {
-    let base: ScannedChannelReport[] = [];
+    let base: ScannedMediaReport[] = [];
     if (activeTab === 'center') base = centerShiftedItems;
     else if (activeTab === 'domain_shifts') base = allDomainShiftItems;
     else if (activeTab === 'same') base = sameDomainItems;
@@ -446,11 +855,11 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     if (!q) return base;
 
     return base.filter(r => {
-      const idStr = String(r.channel.stream_id || '');
+      const idStr = String(r.target.id || '');
       return (
-        r.channel.name.toLowerCase().includes(q) ||
+        r.target.name.toLowerCase().includes(q) ||
         idStr.includes(q) ||
-        r.categoryName.toLowerCase().includes(q) ||
+        r.target.categoryName.toLowerCase().includes(q) ||
         (r.analysis.centerLink && r.analysis.centerLink.toLowerCase().includes(q)) ||
         (r.analysis.centerHost && r.analysis.centerHost.toLowerCase().includes(q)) ||
         (r.analysis.centerUsername && r.analysis.centerUsername.toLowerCase().includes(q)) ||
@@ -470,9 +879,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   const handleCopyAllCenterLinks = () => {
     const itemsToCopy = filteredReports.filter(r => r.analysis.centerLink);
     if (itemsToCopy.length === 0) return;
-    const text = itemsToCopy
-      .map(r => r.analysis.centerLink!)
-      .join('\n');
+    const text = itemsToCopy.map(r => r.analysis.centerLink!).join('\n');
     copyToClipboard(text);
     setCopiedAll(true);
     addLog(`COPIED ${itemsToCopy.length} CENTER LINKS TO CLIPBOARD.`);
@@ -480,44 +887,46 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   };
 
   const handleExportCenterM3U = () => {
-    const itemsToExport = centerShiftedItems.filter(r =>
-      !selectedDomainFilter || r.analysis.centerHost === selectedDomainFilter
+    const itemsToExport = centerShiftedItems.filter(
+      r => !selectedDomainFilter || r.analysis.centerHost === selectedDomainFilter
     );
     if (itemsToExport.length === 0) return;
 
     let m3u = '#EXTM3U\r\n';
-    itemsToExport.forEach(({ channel, categoryName, analysis }) => {
+    itemsToExport.forEach(({ target, analysis }) => {
       const link = (analysis.centerLink || analysis.originalUrl).replace(/https:\/\//g, 'http://');
-      const logo = channel.stream_icon || '';
-      m3u += `#EXTINF:-1 tvg-id="${channel.stream_id}" tvg-name="${channel.name}" tvg-logo="${logo}" group-title="${categoryName}",${channel.name}\r\n${link}\r\n`;
+      const logo = target.icon || '';
+      m3u += `#EXTINF:-1 tvg-id="${target.id}" tvg-name="${target.name}" tvg-logo="${logo}" group-title="${target.categoryName}",${target.name}\r\n${link}\r\n`;
     });
 
     const blob = new Blob([m3u], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const scopeSlug = scanScope === 'all_live' ? 'ALL_LIVE' : getCategoryName(selectedCatId).replace(/[^\w]+/g, '_');
-    a.download = `CENTER_LINKS_${scopeSlug}.m3u`;
+    const typeSlug = mediaType.toUpperCase();
+    const scopeSlug = scanScope === 'all_items' ? `ALL_${typeSlug}` : getCategoryName(selectedCatId).replace(/[^\w]+/g, '_');
+    a.download = `CENTER_LINKS_${typeSlug}_${scopeSlug}.m3u`;
     a.click();
     URL.revokeObjectURL(url);
-    addLog(`EXPORTED ${itemsToExport.length} CENTER LINKS AS M3U.`);
+    addLog(`EXPORTED ${itemsToExport.length} ${typeSlug} CENTER LINKS AS M3U.`);
   };
 
   const handleExportReportTxt = () => {
     const itemsToExport = filteredReports;
     if (itemsToExport.length === 0) return;
 
+    const typeTitle = mediaType === 'movies' ? 'MOVIES' : mediaType === 'series' ? 'WEB SERIES' : 'LIVE TV';
     const lines: string[] = [
-      `LIVE TV CENTER-LINK REDIRECT SCAN REPORT`,
+      `${typeTitle} CENTER-LINK REDIRECT SCAN REPORT`,
       `DATE: ${new Date().toLocaleString()}`,
-      `SCOPE: ${scanScope === 'all_live' ? 'ALL LIVE TV CHANNELS' : getCategoryName(selectedCatId)}`,
+      `SCOPE: ${scanScope === 'all_items' ? `ALL ${typeTitle}` : getCategoryName(selectedCatId)}`,
       `TOTAL SCANNED: ${scannedCount} | CENTER LINKS FOUND: ${centerShiftedItems.length}`,
       `====================================================================\n`
     ];
 
-    itemsToExport.forEach(({ channel, categoryName, analysis }, idx) => {
+    itemsToExport.forEach(({ target, analysis }, idx) => {
       lines.push(
-        `[${idx + 1}] ${channel.name} (ID: ${channel.stream_id}) | CATEGORY: ${categoryName}`,
+        `[${idx + 1}] ${target.name} (ID: ${target.id}) | CATEGORY: ${target.categoryName}`,
         `    STATUS        : ${analysis.status.toUpperCase()}`,
         `    ORIGINAL LINK : ${analysis.originalUrl}`,
         `    CENTER LINK   : ${analysis.centerLink || 'NONE (NO NON-TOKEN INTERMEDIATE SHIFT)'}`,
@@ -533,7 +942,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `CENTER_LINK_REPORT_${Date.now()}.txt`;
+    a.download = `CENTER_LINK_REPORT_${mediaType.toUpperCase()}_${Date.now()}.txt`;
     a.click();
     URL.revokeObjectURL(url);
     addLog(`REPORT DOWNLOADED (${itemsToExport.length} ENTRIES).`);
@@ -551,6 +960,8 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
   if (!isOpen) return null;
 
   const progressPct = totalTargetCount > 0 ? Math.round((scannedCount / totalTargetCount) * 100) : 0;
+  const itemUnitLabel = mediaType === 'movies' ? 'MOVIES' : mediaType === 'series' ? 'SERIES' : 'CHANNELS';
+  const shortUnitLabel = mediaType === 'movies' ? 'MOV' : mediaType === 'series' ? 'SER' : 'CH';
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/95 backdrop-blur-xl flex items-center justify-center p-2 sm:p-4 overflow-hidden">
@@ -561,31 +972,70 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
         className="w-full max-w-6xl h-[92vh] bg-[#050505] border border-[#00FF00]/50 rounded-xl shadow-[0_0_40px_rgba(0,255,0,0.2)] flex flex-col overflow-hidden"
       >
         {/* Top Modal Header */}
-        <div className="p-4 sm:p-5 border-b border-[#00FF00]/30 bg-black/80 flex items-center justify-between gap-4">
+        <div className="p-4 sm:p-5 border-b border-[#00FF00]/30 bg-black/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-[#00FF00]/15 border border-[#00FF00]/50 flex items-center justify-center flex-shrink-0">
               <GitBranch className="w-5 h-5 text-[#00FF00]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-lg font-black uppercase tracking-wider text-[#00FF00] truncate">
-                LIVE TV CENTER-LINK REDIRECT SCANNER
+                UNIVERSAL CENTER-LINK REDIRECT SCANNER
               </h2>
               <p className="text-[9px] sm:text-[10px] font-mono text-white/60 truncate">
-                DETECT SHIFTED DOMAIN + USER/PASS MIDDLE LINKS (EXCLUDING FINAL ?TOKEN= STREAM URL)
+                LIVE TV, MOVIES (.MKV/.MP4/ALL VIDEO/NO EXT) &amp; WEB SERIES CENTER LINK &amp; USER/PASS DETECTOR
               </p>
             </div>
           </div>
 
-          <button
-            onClick={() => {
-              stopScan();
-              onClose();
-            }}
-            className="p-2 border border-[#00FF00]/30 hover:border-red-500 hover:bg-red-500/20 text-white/70 hover:text-red-400 rounded transition-all"
-            title="Close Scanner"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 self-end sm:self-center">
+            {/* Media Type Selector */}
+            <div className="flex border border-[#00FF00]/40 rounded overflow-hidden bg-black">
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSwitchMediaType('live')}
+                className={`px-2.5 py-1.5 text-[9px] font-mono font-black uppercase flex items-center gap-1 transition-all ${
+                  mediaType === 'live' ? 'bg-yellow-400 text-black' : 'text-white/70 hover:text-yellow-400'
+                } disabled:opacity-50`}
+              >
+                <Radio className="w-3 h-3" />
+                <span>LIVE ({channels.length})</span>
+              </button>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSwitchMediaType('movies')}
+                className={`px-2.5 py-1.5 text-[9px] font-mono font-black uppercase flex items-center gap-1 transition-all border-l border-[#00FF00]/20 ${
+                  mediaType === 'movies' ? 'bg-[#00FF00] text-black' : 'text-white/70 hover:text-[#00FF00]'
+                } disabled:opacity-50`}
+              >
+                <Film className="w-3 h-3" />
+                <span>MOVIES ({movies.length})</span>
+              </button>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => handleSwitchMediaType('series')}
+                className={`px-2.5 py-1.5 text-[9px] font-mono font-black uppercase flex items-center gap-1 transition-all border-l border-[#00FF00]/20 ${
+                  mediaType === 'series' ? 'bg-cyan-400 text-black' : 'text-white/70 hover:text-cyan-400'
+                } disabled:opacity-50`}
+              >
+                <Tv className="w-3 h-3" />
+                <span>SERIES ({seriesList.length})</span>
+              </button>
+            </div>
+
+            <button
+              onClick={() => {
+                stopScan();
+                onClose();
+              }}
+              className="p-2 border border-[#00FF00]/30 hover:border-red-500 hover:bg-red-500/20 text-white/70 hover:text-red-400 rounded transition-all"
+              title="Close Scanner"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Control Panel: Scope & Format */}
@@ -613,23 +1063,23 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                 <button
                   type="button"
                   disabled={isScanning}
-                  onClick={() => setScanScope('all_live')}
+                  onClick={() => setScanScope('all_items')}
                   className={`py-2.5 px-3 border rounded text-[10px] font-mono font-black uppercase flex items-center justify-center gap-1.5 transition-all ${
-                    scanScope === 'all_live'
+                    scanScope === 'all_items'
                       ? 'bg-yellow-400 text-black border-yellow-400 shadow-[0_0_12px_rgba(250,204,21,0.3)]'
                       : 'bg-black/60 border-yellow-400/30 text-white/70 hover:border-yellow-400'
                   } disabled:opacity-50`}
                 >
-                  <Radio className="w-3.5 h-3.5" />
-                  <span>ALL LIVE TV ({channels.length})</span>
+                  {mediaType === 'movies' ? <Film className="w-3.5 h-3.5" /> : mediaType === 'series' ? <Tv className="w-3.5 h-3.5" /> : <Radio className="w-3.5 h-3.5" />}
+                  <span>ALL {itemUnitLabel} ({mediaType === 'movies' ? movies.length : mediaType === 'series' ? seriesList.length : channels.length})</span>
                 </button>
               </div>
             </div>
 
             {/* Category Selector when in Single Category mode */}
-            <div className="lg:col-span-4 space-y-1.5">
+            <div className="lg:col-span-3 space-y-1.5">
               <label className="text-[9px] font-mono uppercase font-black text-[#00FF00]/80 tracking-widest block">
-                {scanScope === 'single_category' ? '2. CHOOSE LIVE CATEGORY' : '2. TARGET SCOPE'}
+                {scanScope === 'single_category' ? `2. CHOOSE ${mediaType.toUpperCase()} CATEGORY` : '2. TARGET SCOPE'}
               </label>
               {scanScope === 'single_category' ? (
                 <select
@@ -638,82 +1088,154 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                   onChange={e => setSelectedCatId(e.target.value)}
                   className="w-full bg-black border border-[#00FF00]/40 rounded px-3 py-2.5 text-[10px] font-mono font-bold text-[#00FF00] outline-none focus:border-[#00FF00] disabled:opacity-50"
                 >
+                  <option value="recently_added" className="bg-black text-yellow-400">
+                    RECENTLY ADDED (TOP 200)
+                  </option>
                   {realCategories.map(cat => {
                     const cnt = categoryCountMap.get(String(cat.category_id)) || 0;
                     return (
                       <option key={cat.category_id} value={cat.category_id} className="bg-black text-[#00FF00]">
-                        {cat.category_name} — [ID: {cat.category_id}] ({cnt} CH)
+                        {cat.category_name} — [ID: {cat.category_id}] ({cnt} {shortUnitLabel})
                       </option>
                     );
                   })}
                 </select>
               ) : (
                 <div className="w-full bg-yellow-400/10 border border-yellow-400/40 rounded px-3 py-2.5 text-[10px] font-mono font-black text-yellow-400 uppercase flex items-center justify-between">
-                  <span>FULL LIVE TV CATALOG</span>
-                  <span>{channels.length.toLocaleString()} CHANNELS</span>
+                  <span>FULL {itemUnitLabel} CATALOG</span>
+                  <span>{totalScopeItemCount.toLocaleString()} {shortUnitLabel}</span>
                 </div>
               )}
             </div>
 
             {/* Stream Format Mode + Start/Stop Actions */}
-            <div className="lg:col-span-4 flex flex-wrap sm:flex-nowrap items-end gap-2">
+            <div className="lg:col-span-5 flex flex-wrap sm:flex-nowrap items-end gap-2">
               <div className="space-y-1.5">
                 <label className="text-[8px] font-mono uppercase text-white/50 block">CHECK FORMATS</label>
-                <div className="flex border border-[#00FF00]/30 rounded overflow-hidden">
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() => setStreamFormat('all')}
-                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
-                      streamFormat === 'all' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
-                    }`}
-                    title="Scan No-Ext, .m3u8, and .ts all in one scan"
-                  >
-                    ALL 3
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() => setStreamFormat('none')}
-                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
-                      streamFormat === 'none' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
-                    }`}
-                    title="Check links without extension"
-                  >
-                    NO EXT
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() => setStreamFormat('m3u8')}
-                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
-                      streamFormat === 'm3u8' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
-                    }`}
-                  >
-                    .M3U8
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() => setStreamFormat('ts')}
-                    className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
-                      streamFormat === 'ts' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
-                    }`}
-                  >
-                    .TS
-                  </button>
-                </div>
+                {mediaType === 'live' ? (
+                  <div className="flex border border-[#00FF00]/30 rounded overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('all')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'all' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Scan No-Ext, .m3u8, and .ts all in one scan"
+                    >
+                      ALL 3
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('none')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'none' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Check links without extension"
+                    >
+                      NO EXT
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('m3u8')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'm3u8' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                    >
+                      .M3U8
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('ts')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'ts' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                    >
+                      .TS
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap border border-[#00FF00]/30 rounded overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('all')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'all' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Scan No-Ext, .mkv, .mp4, plus item's own native video extension"
+                    >
+                      ALL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('all_video')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'all_video' ? 'bg-cyan-400 text-black' : 'bg-black text-white/60 hover:text-cyan-300'
+                      }`}
+                      title="Probe ALL video extensions (.mkv, .mp4, .avi, .mov, .m4v, .webm, .flv, .mpg, .wmv, .ts, .m3u8, and no-ext)"
+                    >
+                      ALL VIDEO
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('none')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'none' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="No extension"
+                    >
+                      NO EXT
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('mkv')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'mkv' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                    >
+                      .MKV
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('mp4')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'mp4' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                    >
+                      .MP4
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setStreamFormat('native')}
+                      className={`px-2 py-2 text-[8.5px] font-mono font-black whitespace-nowrap ${
+                        streamFormat === 'native' ? 'bg-[#00FF00] text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Use each item's exact native extension (e.g. .mkv/.mp4/.avi/no-ext)"
+                    >
+                      NATIVE
+                    </button>
+                  </div>
+                )}
               </div>
 
               {!isScanning ? (
                 <button
                   type="button"
                   onClick={startScan}
-                  disabled={targetChannels.length === 0}
-                  className="flex-1 py-2.5 px-4 bg-[#00FF00] text-black font-black text-xs uppercase tracking-wider rounded hover:bg-[#00FF00]/85 transition-all shadow-[0_0_15px_rgba(0,255,0,0.4)] flex items-center justify-center gap-2 disabled:opacity-40"
+                  disabled={totalScopeItemCount === 0}
+                  className="flex-1 py-2.5 px-4 bg-[#00FF00] text-black font-black text-xs uppercase tracking-wider rounded hover:bg-[#00FF00]/85 transition-all shadow-[0_0_15px_rgba(0,255,0,0.4)] flex items-center justify-center gap-2 disabled:opacity-40 whitespace-nowrap"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>START SCAN ({targetChannels.length})</span>
+                  <span>START SCAN ({totalScopeItemCount})</span>
                 </button>
               ) : (
                 <div className="flex-1 flex items-center gap-2">
@@ -738,7 +1260,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
             </div>
           </div>
 
-          {/* Options, Speed Mode & Progress Bar */}
+          {/* Options, Speed Mode, Series Depth & Progress Bar */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-1">
             <div className="flex flex-wrap items-center gap-3 sm:gap-4">
               <div className="flex items-center gap-1.5">
@@ -779,6 +1301,36 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                 </div>
               </div>
 
+              {mediaType === 'series' && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-mono font-bold text-cyan-300 uppercase">EPISODES:</span>
+                  <div className="flex border border-cyan-400/40 rounded overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setSeriesScanDepth('first_ep')}
+                      className={`px-2 py-0.5 text-[8.5px] font-mono font-black ${
+                        seriesScanDepth === 'first_ep' ? 'bg-cyan-400 text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Scan 1st episode of each series (Fast)"
+                    >
+                      1ST EP (FAST)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={() => setSeriesScanDepth('all_eps')}
+                      className={`px-2 py-0.5 text-[8.5px] font-mono font-black ${
+                        seriesScanDepth === 'all_eps' ? 'bg-cyan-400 text-black' : 'bg-black text-white/60 hover:text-white'
+                      }`}
+                      title="Resolve and scan every episode of every series"
+                    >
+                      ALL EPISODES
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <label className="flex items-center gap-2 cursor-pointer select-none text-[10px] font-mono text-white/80">
                 <input
                   type="checkbox"
@@ -805,7 +1357,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                 <span className="text-yellow-400 font-bold">
                   {scanElapsedSec}s
                   {scanElapsedSec > 0 && scannedCount > 0
-                    ? ` (${(scannedCount / scanElapsedSec).toFixed(1)} CH/s)`
+                    ? ` (${(scannedCount / scanElapsedSec).toFixed(1)} ${shortUnitLabel}/s)`
                     : ''}
                 </span>
                 <span className="text-[#00FF00] font-black">
@@ -885,7 +1437,7 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               <input
                 value={resultSearch}
                 onChange={e => setResultSearch(e.target.value)}
-                placeholder="FILTER CHANNEL / DOMAIN..."
+                placeholder="FILTER TITLE / DOMAIN..."
                 className="bg-transparent outline-none text-[10px] font-mono text-white w-40 sm:w-48 uppercase"
               />
             </div>
@@ -959,10 +1511,12 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
           {results.length === 0 && !isScanning ? (
             <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-3 opacity-60">
               <GitBranch className="w-12 h-12 text-[#00FF00]" />
-              <h3 className="text-sm font-black uppercase text-[#00FF00]">READY TO SCAN LIVE TV REDIRECTS</h3>
+              <h3 className="text-sm font-black uppercase text-[#00FF00]">
+                READY TO SCAN {itemUnitLabel} REDIRECTS
+              </h3>
               <p className="text-[11px] font-mono text-white/70 max-w-lg leading-relaxed">
-                Select a <span className="text-[#00FF00] font-bold">Single Category</span> or <span className="text-yellow-400 font-bold">All Live TV Channels</span> above and press START SCAN.
-                The scanner follows Step-by-Step HTTP redirects, ignores final <span className="text-red-400 font-bold">?token=</span> playback links, and reports every channel whose <span className="text-[#00FF00] font-bold">Center Link</span> shifts to a different domain with username &amp; password.
+                Select <span className="text-[#00FF00] font-bold">LIVE</span>, <span className="text-[#00FF00] font-bold">MOVIES</span>, or <span className="text-cyan-400 font-bold">SERIES</span> above, pick a category or full catalog, and press START SCAN.
+                Supports <span className="text-[#00FF00] font-bold">.mkv</span>, <span className="text-[#00FF00] font-bold">.mp4</span>, all video extensions, <span className="text-[#00FF00] font-bold">.m3u8</span>, <span className="text-[#00FF00] font-bold">.ts</span>, and <span className="text-[#00FF00] font-bold">extensionless</span> links while ignoring final <span className="text-red-400 font-bold">?token=</span> &amp; <span className="text-red-400 font-bold">/play/</span> playback URLs.
               </p>
             </div>
           ) : filteredReports.length === 0 ? (
@@ -970,13 +1524,13 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
               <AlertTriangle className="w-8 h-8 text-yellow-400" />
               <p className="text-xs font-mono uppercase">
                 {isScanning
-                  ? 'SCANNING IN PROGRESS... WAITING FOR MATCHING CHANNELS...'
-                  : 'NO CHANNELS MATCH THIS FILTER YET.'}
+                  ? `SCANNING ${itemUnitLabel} IN PROGRESS... WAITING FOR MATCHES...`
+                  : `NO ${itemUnitLabel} MATCH THIS FILTER YET.`}
               </p>
             </div>
           ) : (
-            filteredReports.map(({ channel, categoryName, winningFormat, analysis, variants }) => {
-              const cardKey = `${channel.stream_id}_${analysis.originalUrl}`;
+            filteredReports.map(({ target, winningFormat, analysis, variants }) => {
+              const cardKey = `${mediaType}_${target.id}_${analysis.originalUrl}`;
               const isExpanded = expandedHops.has(cardKey);
               const targetUrlToCopy = analysis.centerLink || analysis.finalUrl || analysis.originalUrl;
               const shiftedVariants = variants.filter(v => v.analysis.status === 'center_shifted' && v.analysis.centerLink);
@@ -994,18 +1548,18 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                       : 'bg-black/50 border-white/10'
                   }`}
                 >
-                  {/* Channel Header */}
+                  {/* Item Header */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="px-2 py-0.5 bg-black border border-[#00FF00]/50 rounded text-[9px] font-mono font-black text-[#00FF00] flex items-center gap-1">
                         <Hash className="w-2.5 h-2.5" />
-                        {channel.stream_id}
+                        {target.id}
                       </span>
                       <h4 className="text-xs sm:text-sm font-black uppercase text-white tracking-wide">
-                        {channel.name}
+                        {target.name}
                       </h4>
                       <span className="px-2 py-0.5 bg-white/10 rounded text-[8px] font-mono text-white/70 uppercase">
-                        {categoryName}
+                        {target.categoryName}
                       </span>
                     </div>
 
@@ -1030,18 +1584,20 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                         </span>
                       )}
                       {analysis.hasUserPassInCenter && (
-                        <span className={`px-2 py-0.5 rounded text-[8.5px] font-mono font-black uppercase flex items-center gap-1 border ${
-                          analysis.credsChanged
-                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-300'
-                            : 'bg-blue-500/20 border-blue-400/50 text-blue-300'
-                        }`}>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[8.5px] font-mono font-black uppercase flex items-center gap-1 border ${
+                            analysis.credsChanged
+                              ? 'bg-cyan-500/25 border-cyan-400 text-cyan-300'
+                              : 'bg-blue-500/20 border-blue-400/50 text-blue-300'
+                          }`}
+                        >
                           <ShieldCheck className="w-2.5 h-2.5" />
                           {analysis.credsChanged ? 'NEW USER+PASS FOUND!' : 'USER+PASS FOUND'}
                         </span>
                       )}
                       {analysis.status === 'token_only' && (
                         <span className="px-2 py-0.5 bg-yellow-400/20 border border-yellow-400/50 text-yellow-300 rounded text-[8.5px] font-mono font-black uppercase">
-                          DIRECT TO TOKEN ({analysis.finalHost})
+                          DIRECT TO TOKEN / PLAY ({analysis.finalHost})
                         </span>
                       )}
                       {analysis.status === 'same_domain' && (
@@ -1058,10 +1614,12 @@ export const LiveCenterScannerModal: React.FC<LiveCenterScannerModalProps> = ({
                   </div>
 
                   {/* Original Link */}
-                  <div className="text-[9.5px] font-mono text-white/50 break-all mb-2">
-                    <span className="text-white/40 font-bold mr-1.5">ORIGINAL ({winningFormat}):</span>
-                    {analysis.originalUrl}
-                  </div>
+                  {analysis.originalUrl && (
+                    <div className="text-[9.5px] font-mono text-white/50 break-all mb-2">
+                      <span className="text-white/40 font-bold mr-1.5">ORIGINAL ({winningFormat}):</span>
+                      {analysis.originalUrl}
+                    </div>
+                  )}
 
                   {/* Center Link Highlight Box */}
                   {analysis.centerLink && (

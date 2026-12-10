@@ -232,7 +232,7 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
       return null;
     }
 
-    if (segs.length >= 4 && ['live', 'movie', 'series', 'stream', 'hls', 'ch', 'tv'].includes(segs[0].toLowerCase())) {
+    if (segs.length >= 4 && ['live', 'movie', 'movies', 'vod', 'series', 'stream', 'hls', 'ch', 'tv'].includes(segs[0].toLowerCase())) {
       const user = segs[1];
       const pass = segs[2];
       if (isPlausibleCredentialSegment(user) && isPlausibleCredentialSegment(pass)) {
@@ -240,12 +240,12 @@ export function extractUrlCredentials(urlStr: string): { username: string; passw
       }
     }
 
-    // 3. Path without prefix: /username/password/1234 or /username/password/1234.ts or /username/password/1234.m3u8
+    // 3. Path without prefix: /username/password/1234 or /username/password/1234.mkv or /username/password/1234.mp4
     if (segs.length >= 3) {
       const last = segs[segs.length - 1];
       const maybeUser = segs[segs.length - 3];
       const maybePass = segs[segs.length - 2];
-      const isStreamTail = /^[a-z0-9_-]+(?:\.[a-z0-9]+)?$/i.test(last);
+      const isStreamTail = /^[a-z0-9._-]+(?:\.[a-z0-9]+)?$/i.test(last);
       if (isStreamTail && isPlausibleCredentialSegment(maybeUser) && isPlausibleCredentialSegment(maybePass)) {
         return { username: maybeUser, password: maybePass };
       }
