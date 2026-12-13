@@ -18,7 +18,9 @@ service cloud.firestore {
 
     // License Key Rules
     match /license_keys/{keyId} {
-      allow read, list, create, delete: if true;
+      allow read, list: if true;
+      allow create, update: if isValidKey(request.resource.data);
+      allow delete: if true;
     }
 
     // Helper Functions
@@ -29,7 +31,8 @@ service cloud.firestore {
     function isValidKey(data) {
       return data.keys().hasAll(['key', 'createdAt']) &&
              data.key is string &&
-             data.key.size() >= 5;
+             data.key.size() >= 4 &&
+             data.key.size() <= 100;
     }
 
     function isOwner(userId) {

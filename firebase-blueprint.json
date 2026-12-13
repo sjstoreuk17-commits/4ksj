@@ -6,7 +6,8 @@
       "type": "object",
       "properties": {
         "key": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["key", "createdAt"]
     },

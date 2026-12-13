@@ -59,7 +59,10 @@ import {
   Folder,
   Type,
   Hash,
-  GitBranch
+  GitBranch,
+  Pencil,
+  Trash2,
+  Check
 } from 'lucide-react';
 import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
@@ -72,7 +75,7 @@ import { PosterGenerator } from './services/posterGenerator';
 import { MasterSyncService, SyncReport } from './services/masterSyncService';
 import { auth as fbAuth, db } from './lib/firebase';
 import { signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, setDoc, onSnapshot, collection, addDoc, getDocs, query, where, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, setDoc, updateDoc, onSnapshot, collection, addDoc, getDocs, query, where, deleteDoc, limit, serverTimestamp } from 'firebase/firestore';
 
 import { HackingLoader } from './components/HackingLoader';
 import { RecentPosterModal } from './components/RecentPosterModal';
@@ -86,7 +89,13 @@ export default function App() {
   const [adminPass, setAdminPass] = useState('');
   const [m3uUrl, setM3uUrl] = useState('');
   const [accessKey, setAccessKey] = useState('');
-  const [adminKeys, setAdminKeys] = useState<{id: string, key: string, createdAt: any}[]>([]);
+  const [adminKeys, setAdminKeys] = useState<{id: string, key: string, createdAt: any, updatedAt?: string}[]>([]);
+  const [isAdminSession, setIsAdminSession] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editingKeyValue, setEditingKeyValue] = useState('');
+  const [isUpdatingKey, setIsUpdatingKey] = useState(false);
+  const [adminFeedback, setAdminFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+  const [copiedAdminKeyId, setCopiedAdminKeyId] = useState<string | null>(null);
   
   const [auth, setAuth] = useState<XtreamAuth>({ 
     url: '', 
@@ -213,25 +222,49 @@ export default function App() {
     setLogs(prev => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 30));
   }, []);
 
-  const checkAccessKey = async () => {
-    if (!accessKey) {
+  useEffect(() => {
+    getDocFromServer(doc(db, 'test', 'connection')).catch((err) => {
+      if (err instanceof Error && err.message.includes('the client is offline')) {
+        console.error('Firebase client offline check:', err.message);
+      }
+    });
+  }, []);
+
+  const logFirestoreFailure = (err: unknown, operationType: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write', path: string) => {
+    const info = {
+      error: err instanceof Error ? err.message : String(err),
+      operationType,
+      path,
+      authInfo: {
+        userId: fbAuth.currentUser?.uid || null,
+        isAnonymous: fbAuth.currentUser?.isAnonymous ?? null
+      }
+    };
+    console.error('Firestore Error:', JSON.stringify(info));
+  };
+
+  const checkAccessKey = async (): Promise<boolean> => {
+    const trimmedKey = accessKey.trim();
+    if (!trimmedKey) {
       setError('ACCESS_DENIED: TERMINAL_KEY_REQUIRED');
       addLog('SECURITY_ALERT: ACCESS_KEY_MISSING');
       return false;
     }
-    
+
     try {
-      const q = query(collection(db, 'license_keys'), where('key', '==', accessKey));
+      const candidates = Array.from(new Set([trimmedKey, trimmedKey.toUpperCase()]));
+      const q = query(collection(db, 'license_keys'), where('key', 'in', candidates), limit(5));
       const querySnapshot = await getDocs(q);
-      
+
       if (querySnapshot.empty) {
         setError('ACCESS_DENIED: INVALID_TERMINAL_KEY');
-        addLog('SECURITY_ALERT: FRAUDULENT_KEY_DETECTED');
+        addLog('SECURITY_ALERT: INVALID_TERMINAL_KEY_DETECTED');
         return false;
       }
       addLog('TERMINAL_KEY_VALIDATED. SECURITY_SHIELD_READY.');
       return true;
     } catch (e: any) {
+      logFirestoreFailure(e, 'list', 'license_keys');
       setError('ACCESS_DENIED: SECURITY_SERVICE_OFFLINE');
       return false;
     }
@@ -261,7 +294,13 @@ export default function App() {
     setLoading(true);
     setLoginProgress(0);
     setError(null);
-    addLog(`INITIATING M3U DATA PIPELINE [${cleanM3uUrl.startsWith('http://') ? 'HTTP_TUNNEL' : 'HTTPS_TUNNEL'}]...`);
+    addLog(`VALIDATING TERMINAL KEY & M3U PIPELINE [${cleanM3uUrl.startsWith('http://') ? 'HTTP_TUNNEL' : 'HTTPS_TUNNEL'}]...`);
+
+    const isKeyValid = await checkAccessKey();
+    if (!isKeyValid) {
+      setLoading(false);
+      return;
+    }
 
     try {
       setLoadingStep('INITIATING_GATEWAY_HANDSHAKE');
@@ -282,7 +321,7 @@ export default function App() {
           addLog('XTREAM_CREDENTIALS DETECTED. UPGRADING SESSION...');
           const newAuth = { url: serverUrl, username, password };
           setAuth(newAuth);
-          const xtreamSuccess = await handleLogin(newAuth, { silentFallback: true });
+          const xtreamSuccess = await handleLogin(newAuth, { silentFallback: true, skipKeyCheck: true });
           if (xtreamSuccess) {
             return;
           }
@@ -470,7 +509,7 @@ export default function App() {
 
       const masterAuth = { url: "https://4kott.online", username: "webplayer44", password: "62246624" };
       setAuth(masterAuth);
-      await handleLogin(masterAuth);
+      await handleLogin(masterAuth, { skipKeyCheck: true });
     } catch (err: any) {
       setError(`MASTER_ACCESS_FAILED: ${err.message}`);
       addLog(`ERR: MASTER_AUTH_LINK_FAILURE`);
@@ -481,72 +520,107 @@ export default function App() {
   const fetchAdminKeys = async () => {
     try {
       addLog("FETCHING_KEYS...");
-      const q = query(collection(db, 'license_keys'));
+      const q = query(collection(db, 'license_keys'), limit(100));
       const snapshot = await getDocs(q);
-      const keys = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as any));
+      const keys = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as any));
+      keys.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
       setAdminKeys(keys);
       addLog(`FETCH_COMPLETE: ${keys.length} KEYS_FOUND`);
     } catch (e: any) {
-      console.error("Failed to fetch keys", e);
-      addLog(`ERR: FETCH_KEYS_FAILED [${e.message.substring(0, 30)}]`);
+      logFirestoreFailure(e, 'list', 'license_keys');
+      setAdminFeedback({ type: 'error', msg: `FETCH KEYS FAILED: ${e?.message || 'Permission or network error'}` });
+      addLog(`ERR: FETCH_KEYS_FAILED [${String(e?.message || '').substring(0, 30)}]`);
     }
   };
 
   const generateNewKey = async () => {
     if (isGeneratingKey) return;
-    
+    setAdminFeedback(null);
+
     const keyName = customKeyName.trim();
-    if (keyName && keyName.length < 5) {
-      addLog('ERR: NAME_TOO_SHORT (MIN 5 CHARS)');
+    if (keyName && keyName.length < 4) {
+      setAdminFeedback({ type: 'error', msg: 'KEY TOO SHORT (MINIMUM 4 CHARACTERS REQUIRED).' });
+      addLog('ERR: NAME_TOO_SHORT (MIN 4 CHARS)');
       return;
     }
 
     setIsGeneratingKey(true);
     addLog("INIT_SECURE_GENERATION...");
-    
-    // Use custom name if provided, else generate random
-    const newKey = keyName 
+
+    const newKey = keyName
       ? keyName.toUpperCase()
       : Math.random().toString(36).substring(2, 10).toUpperCase() + '-' + Math.random().toString(36).substring(2, 10).toUpperCase();
 
     try {
       const colRef = collection(db, 'license_keys');
-      
-      addLog("CONNECTING_TO_DATABASE...");
-      
-      // Add a timeout to the firestore operation
-      const timeoutPromise = new Promise((_, reject) => 
+      const timeoutPromise = new Promise((_, reject) =>
         setTimeout(() => reject(new Error("FIREBASE_TIMEOUT: NO_RESPONSE_FROM_SERVER")), 10000)
       );
 
       await Promise.race([
         addDoc(colRef, {
           key: newKey,
-          createdAt: new Date().toISOString() // Use ISO string as fallback if serverTimestamp hangs
+          createdAt: new Date().toISOString()
         }),
         timeoutPromise
       ]);
 
       await fetchAdminKeys();
       setCustomKeyName('');
+      setAdminFeedback({ type: 'success', msg: `NEW KEY CREATED: [${newKey}]` });
       addLog(`SUCCESS: KEY_REGISTERED [${newKey}]`);
     } catch (e: any) {
-      console.error(e);
-      addLog(`ERR: ${e.message.includes('permission') ? 'PERM_DENIED: ENABLE ANALYTICS/AUTH' : 'GENERATION_FAILED'}`);
-      if (e.message.includes('TIMEOUT')) {
-        addLog('HINT: REFRESH_PAGE OR ENABLE_ANONYMOUS_AUTH');
-      }
+      logFirestoreFailure(e, 'create', 'license_keys');
+      setAdminFeedback({ type: 'error', msg: e?.message || 'KEY GENERATION FAILED' });
+      addLog(`ERR: ${e?.message?.includes('permission') ? 'PERM_DENIED: DEPLOY FIRESTORE RULES' : 'GENERATION_FAILED'}`);
     } finally {
       setIsGeneratingKey(false);
     }
   };
 
-  const deleteKey = async (id: string) => {
+  const updateLicenseKey = async (id: string, existingCreatedAt?: any) => {
+    const trimmed = editingKeyValue.trim().toUpperCase();
+    if (trimmed.length < 4 || trimmed.length > 100) {
+      setAdminFeedback({ type: 'error', msg: 'KEY MUST BE BETWEEN 4 AND 100 CHARACTERS.' });
+      return;
+    }
+
+    setIsUpdatingKey(true);
+    setAdminFeedback(null);
+    try {
+      await updateDoc(doc(db, 'license_keys', id), {
+        key: trimmed,
+        createdAt: existingCreatedAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      await fetchAdminKeys();
+      setEditingKeyId(null);
+      setEditingKeyValue('');
+      setAdminFeedback({ type: 'success', msg: `KEY UPDATED TO: [${trimmed}]` });
+      addLog(`SUCCESS: KEY_UPDATED [${trimmed}]`);
+    } catch (e: any) {
+      logFirestoreFailure(e, 'update', `license_keys/${id}`);
+      setAdminFeedback({ type: 'error', msg: e?.message || 'FAILED TO UPDATE KEY' });
+      addLog('ERR: KEY_UPDATE_FAILED');
+    } finally {
+      setIsUpdatingKey(false);
+    }
+  };
+
+  const deleteKey = async (id: string, keyLabel?: string) => {
+    setAdminFeedback(null);
     try {
       await deleteDoc(doc(db, 'license_keys', id));
-      fetchAdminKeys();
+      if (editingKeyId === id) {
+        setEditingKeyId(null);
+        setEditingKeyValue('');
+      }
+      await fetchAdminKeys();
+      setAdminFeedback({ type: 'success', msg: `KEY DELETED${keyLabel ? `: [${keyLabel}]` : ''}` });
       addLog('KEY_TERMINATED_SUCCESSFULLY');
-    } catch (e) {
+    } catch (e: any) {
+      logFirestoreFailure(e, 'delete', `license_keys/${id}`);
+      setAdminFeedback({ type: 'error', msg: e?.message || 'KEY REMOVAL FAILED' });
       addLog('ERR: KEY_REMOVAL_FAILED');
     }
   };
@@ -555,19 +629,28 @@ export default function App() {
     e.preventDefault();
     setLoading(true);
     setLoginProgress(0);
+    setError(null);
+    setAdminFeedback(null);
+
     try {
       await simulateProgress([
-        { msg: 'ADMIN_CHALLENGE_INVOKED', delay: 800, weight: 20 },
-        { msg: 'KEY_INTERSECT_ANALYSIS', delay: 1000, weight: 30 },
-        { msg: 'ELEVATING_PRIVILEGES', delay: 800, weight: 20 },
+        { msg: 'ADMIN_CHALLENGE_INVOKED', delay: 400, weight: 30 },
+        { msg: 'VERIFYING_ROOT_CREDENTIALS', delay: 400, weight: 35 },
+        { msg: 'UNLOCKING_KEY_CONTROL_VAULT', delay: 300, weight: 25 },
       ]);
-      
-      if (adminPass === 'sajid122') {
-        setAuth(adminAuth);
+
+      if (adminPass.trim() === 'sajid122') {
+        setIsAdminSession(true);
+        setIsM3UMode(false);
+        setIsDataLoaded(false);
+        setAuth({ url: 'ROOT_ADMIN', username: 'ROOT_ADMIN', password: '' });
         await fetchAdminKeys();
-        handleLogin(adminAuth);
+        setCurrentView('admin_panel');
+        setIsLoggedIn(true);
+        addLog('ROOT_ADMIN_VAULT UNLOCKED (STANDALONE MODE).');
+        await finalizeLoading();
       } else {
-        setError('ACCESS_DENIED: INVALID_MAINFRAME_KEY');
+        setError('INVALID_MAINFRAME_KEY');
         addLog('AUTH_FAILURE: UNAUTHORIZED_ADMIN_ATTEMPT_DETECTED');
         setLoading(false);
       }
@@ -577,7 +660,7 @@ export default function App() {
     }
   };
 
-  const handleLogin = useCallback(async (providedAuth?: XtreamAuth, options?: { silentFallback?: boolean }): Promise<boolean> => {
+  const handleLogin = useCallback(async (providedAuth?: XtreamAuth, options?: { silentFallback?: boolean; skipKeyCheck?: boolean }): Promise<boolean> => {
     const rawTarget = providedAuth || auth;
     if (!rawTarget.url || !rawTarget.username || !rawTarget.password) {
       return false;
@@ -594,6 +677,15 @@ export default function App() {
     setLoading(true);
     setLoginProgress(0);
     setError(null);
+
+    if (!options?.skipKeyCheck) {
+      const isKeyValid = await checkAccessKey();
+      if (!isKeyValid) {
+        setLoading(false);
+        return false;
+      }
+    }
+
     addLog(`HANDSHAKE INITIATED WITH REMOTE SERVER [${targetAuth.url.startsWith('http://') ? 'HTTP' : 'HTTPS'}]...`);
 
     try {
@@ -683,6 +775,13 @@ export default function App() {
 
   const handleLogout = () => {
     setIsLoggedIn(false);
+    setIsAdminSession(false);
+    setIsDataLoaded(false);
+    setAdminPass('');
+    setEditingKeyId(null);
+    setEditingKeyValue('');
+    setAdminFeedback(null);
+    setError(null);
     setAuthMode('gateway');
     setIsM3UMode(false);
     setM3uPlaylist(null);
@@ -1495,46 +1594,50 @@ export default function App() {
           <div>
             <h2 className="text-[10px] lg:text-sm font-black uppercase tracking-widest glow-text">NEURAL // COMMAND</h2>
             <div className="flex items-center gap-2 text-[7px] lg:text-[8px] opacity-40 uppercase tracking-widest">
-              SYSTEM: ONLINE | SESSION: {auth.username.toUpperCase()}
+              SYSTEM: ONLINE | SESSION: {(isAdminSession && !isDataLoaded) ? 'ROOT_ADMIN' : (auth.username || 'GUEST').toUpperCase()}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-3 lg:gap-6">
-          {/* Hourly Recent Poster Machine Quick Action */}
-          <button 
-            id="topbar-hourly-poster-btn"
-            onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
-            className="text-[8px] lg:text-[10px] uppercase font-bold border border-yellow-400/50 bg-yellow-400/10 hover:bg-yellow-400 hover:text-black text-yellow-400 px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 shadow-[0_0_10px_rgba(250,204,21,0.15)]"
-            title="Generate Time-Based Posters (Last 24h, 48h, etc.)"
-          >
-            <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
-            <span>HOURLY POSTERS</span>
-          </button>
+          {!isAdminSession || isDataLoaded ? (
+            <>
+              {/* Hourly Recent Poster Machine Quick Action */}
+              <button 
+                id="topbar-hourly-poster-btn"
+                onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')}
+                className="text-[8px] lg:text-[10px] uppercase font-bold border border-yellow-400/50 bg-yellow-400/10 hover:bg-yellow-400 hover:text-black text-yellow-400 px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 shadow-[0_0_10px_rgba(250,204,21,0.15)]"
+                title="Generate Time-Based Posters (Last 24h, 48h, etc.)"
+              >
+                <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
+                <span>HOURLY POSTERS</span>
+              </button>
 
-          {/* Direct Source Quick Toggle */}
-          <button 
-            onClick={() => setResolveDirectSource(!resolveDirectSource)}
-            className={`text-[8px] lg:text-[10px] uppercase font-bold border px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 ${
-              resolveDirectSource 
-                ? 'border-[#00FF00] bg-[#00FF00]/20 text-[#00FF00] shadow-[0_0_10px_rgba(0,255,0,0.3)]' 
-                : 'border-yellow-500/40 text-yellow-500/80 hover:border-yellow-500 hover:text-yellow-500'
-            }`}
-            title="Toggle 302 Direct Source Link Resolver"
-          >
-            <Zap className={`w-3 h-3 ${resolveDirectSource ? 'text-[#00FF00] animate-pulse' : 'text-yellow-500'}`} />
-            <span>302 DIRECT SOURCE: {resolveDirectSource ? 'ON' : 'OFF'}</span>
-          </button>
+              {/* Direct Source Quick Toggle */}
+              <button 
+                onClick={() => setResolveDirectSource(!resolveDirectSource)}
+                className={`text-[8px] lg:text-[10px] uppercase font-bold border px-2.5 lg:px-3 py-1 transition-all flex items-center gap-1.5 ${
+                  resolveDirectSource 
+                    ? 'border-[#00FF00] bg-[#00FF00]/20 text-[#00FF00] shadow-[0_0_10px_rgba(0,255,0,0.3)]' 
+                    : 'border-yellow-500/40 text-yellow-500/80 hover:border-yellow-500 hover:text-yellow-500'
+                }`}
+                title="Toggle 302 Direct Source Link Resolver"
+              >
+                <Zap className={`w-3 h-3 ${resolveDirectSource ? 'text-[#00FF00] animate-pulse' : 'text-yellow-500'}`} />
+                <span>302 DIRECT SOURCE: {resolveDirectSource ? 'ON' : 'OFF'}</span>
+              </button>
+            </>
+          ) : null}
 
           <div className="hidden lg:flex items-center gap-4 border-l border-[#00FF00]/10 pl-4">
-            <Stat label="STATUS" val="CONNECTED" />
+            <Stat label="STATUS" val={isAdminSession && !isDataLoaded ? 'ADMIN_VAULT' : 'CONNECTED'} />
             <Stat label="CORE" val="STABLE" />
           </div>
           <button 
             onClick={handleLogout}
             className="text-[8px] lg:text-[10px] uppercase font-bold border border-red-500/30 px-2 lg:px-3 py-1 hover:bg-red-500 hover:text-black transition-all"
           >
-            Kill Session
+            {isAdminSession && !isDataLoaded ? 'Exit Admin' : 'Kill Session'}
           </button>
         </div>
       </header>
@@ -1543,44 +1646,57 @@ export default function App() {
         {/* Navigation Rail (Desktop Only) */}
         <aside className="hidden lg:flex w-20 lg:w-64 border-r border-[#00FF00]/10 flex-col bg-black/40">
           <div className="flex-1 py-6 flex flex-col gap-2">
-            <SidebarBtn 
-              icon={<Home />} 
-              label="Overview" 
-              active={currentView === 'home'} 
-              onClick={() => { setCurrentView('home'); setSelectedCategory(null); }} 
-            />
-            <SidebarBtn 
-              icon={<Film />} 
-              label="Movie Archive" 
-              active={currentView === 'movies'} 
-              onClick={() => { setCurrentView('movies'); setSelectedCategory(null); }} 
-            />
-            <SidebarBtn 
-              icon={<Tv />} 
-              label="Series Vault" 
-              active={currentView === 'series'} 
-              onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
-            />
-            <SidebarBtn 
-              icon={<Radio className="text-yellow-400" />} 
-              label="Live TV Archive" 
-              active={currentView === 'live'} 
-              onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
-            />
+            {(!isAdminSession || isDataLoaded) && (
+              <>
+                <SidebarBtn 
+                  icon={<Home />} 
+                  label="Overview" 
+                  active={currentView === 'home'} 
+                  onClick={() => { setCurrentView('home'); setSelectedCategory(null); }} 
+                />
+                <SidebarBtn 
+                  icon={<Film />} 
+                  label="Movie Archive" 
+                  active={currentView === 'movies'} 
+                  onClick={() => { setCurrentView('movies'); setSelectedCategory(null); }} 
+                />
+                <SidebarBtn 
+                  icon={<Tv />} 
+                  label="Series Vault" 
+                  active={currentView === 'series'} 
+                  onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
+                />
+                <SidebarBtn 
+                  icon={<Radio className="text-yellow-400" />} 
+                  label="Live TV Archive" 
+                  active={currentView === 'live'} 
+                  onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
+                />
 
-            <SidebarBtn 
-              icon={<Clock className="text-yellow-400" />} 
-              label="Hourly Posters" 
-              active={false} 
-              onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')} 
-            />
+                <SidebarBtn 
+                  icon={<Clock className="text-yellow-400" />} 
+                  label="Hourly Posters" 
+                  active={false} 
+                  onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')} 
+                />
+              </>
+            )}
 
-            {auth.username === adminAuth.username && (
+            {(isAdminSession || auth.username === adminAuth.username) && (
               <SidebarBtn 
                 icon={<Shield className="text-red-500" />} 
                 label="Key Control" 
                 active={currentView === 'admin_panel'} 
                 onClick={() => { setCurrentView('admin_panel'); setSelectedCategory(null); }} 
+              />
+            )}
+
+            {isAdminSession && !isDataLoaded && (
+              <SidebarBtn
+                icon={<Key className="text-[#00FF00]" />}
+                label="Login Gateway"
+                active={false}
+                onClick={handleLogout}
               />
             )}
 
@@ -1704,13 +1820,17 @@ export default function App() {
                   transition={{ duration: 0.2 }}
                 >
                   {currentView === 'admin_panel' ? (
-                    <div className="space-y-8">
+                    <div className="space-y-6">
                        <header className="border-b border-red-500/20 pb-6 flex flex-col xl:flex-row xl:items-center justify-between gap-6">
                          <div className="flex items-center gap-4">
                            <Shield className="w-8 h-8 text-red-500 flex-shrink-0" />
                            <div>
-                             <h2 className="text-xl md:text-2xl font-black uppercase italic tracking-tighter text-red-500">Terminal Access Control</h2>
-                             <p className="text-[10px] opacity-40 uppercase font-black">Generate & Manage Secure Extraction Keys</p>
+                             <h2 className="text-xl md:text-2xl font-black uppercase italic tracking-tighter text-red-500">
+                               Terminal Access Control
+                             </h2>
+                             <p className="text-[10px] opacity-60 uppercase font-black">
+                               Standalone Admin Vault — Create, Change &amp; Delete Terminal Access Keys
+                             </p>
                            </div>
                          </div>
                          
@@ -1720,8 +1840,8 @@ export default function App() {
                                type="text"
                                value={customKeyName}
                                onChange={(e) => setCustomKeyName(e.target.value)}
-                               placeholder="ENTER_CUSTOM_NAME_OR_LEAVE_BLANK"
-                               className="w-full bg-black border border-red-500/30 p-3 text-[10px] uppercase font-bold outline-none focus:border-red-500 transition-all placeholder:opacity-20"
+                               placeholder="NEW_KEY_NAME (MIN 4 CHARS OR AUTO)"
+                               className="w-full bg-black border border-red-500/30 p-3 text-[10px] uppercase font-bold outline-none focus:border-red-500 transition-all placeholder:opacity-30"
                              />
                              <div className="absolute top-0 right-3 h-full flex items-center pointer-events-none">
                                <Key className="w-3 h-3 opacity-20" />
@@ -1730,47 +1850,137 @@ export default function App() {
                            <button 
                              onClick={generateNewKey}
                              disabled={isGeneratingKey}
-                             className="bg-red-500 text-black px-8 py-3 font-black uppercase text-xs hover:bg-red-600 transition-all shadow-[0_0_20px_rgba(239,68,68,0.3)] disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
+                             className="bg-red-500 text-black px-6 py-3 font-black uppercase text-xs hover:bg-red-600 transition-all shadow-[0_0_20px_rgba(239,68,68,0.3)] disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap"
                            >
                              {isGeneratingKey ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                             {isGeneratingKey ? 'DIVERGING...' : 'CREATE_LICENSE_KEY'}
+                             {isGeneratingKey ? 'CREATING...' : 'CREATE_KEY'}
+                           </button>
+                           <button
+                             type="button"
+                             onClick={fetchAdminKeys}
+                             className="border border-white/20 hover:border-[#00FF00] text-white/80 hover:text-[#00FF00] px-4 py-3 font-black uppercase text-xs flex items-center justify-center gap-2 transition-all"
+                             title="Refresh keys from database"
+                           >
+                             <RefreshCcw className="w-3.5 h-3.5" />
+                             <span>REFRESH</span>
                            </button>
                          </div>
                        </header>
 
+                       {adminFeedback && (
+                         <div
+                           className={`p-3 border rounded text-[11px] font-mono font-bold uppercase flex items-center justify-between gap-3 ${
+                             adminFeedback.type === 'success'
+                               ? 'bg-[#00FF00]/10 border-[#00FF00]/50 text-[#00FF00]'
+                               : 'bg-red-500/10 border-red-500/50 text-red-400'
+                           }`}
+                         >
+                           <span>{adminFeedback.msg}</span>
+                           <button onClick={() => setAdminFeedback(null)} className="opacity-60 hover:opacity-100">
+                             <X className="w-3.5 h-3.5" />
+                           </button>
+                         </div>
+                       )}
+
                        <div className="grid gap-4">
                          {adminKeys.length === 0 ? (
-                           <div className="h-64 border border-dashed border-white/10 flex items-center justify-center opacity-20 uppercase text-xs italic tracking-widest">
-                             No_Active_Keys_In_Database
+                           <div className="h-64 border border-dashed border-white/10 flex flex-col items-center justify-center gap-2 opacity-40 uppercase text-xs italic tracking-widest">
+                             <span>No_Active_Keys_In_Database</span>
+                             <span className="text-[9px] not-italic">Create a Terminal Access Key above to enable Xtream / M3U / Master logins</span>
                            </div>
                          ) : (
-                           adminKeys.map(k => (
-                             <div key={k.id} className="hacker-border bg-black/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                               <div className="flex items-center gap-4 md:gap-6">
-                                 <div className="w-10 h-10 bg-red-500/10 border border-red-500/20 rounded flex items-center justify-center flex-shrink-0">
-                                   <Zap className="w-5 h-5 text-yellow-500" />
+                           adminKeys.map(k => {
+                             const isEditingThis = editingKeyId === k.id;
+                             return (
+                               <div key={k.id} className="hacker-border bg-black/40 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                 <div className="flex items-center gap-4 md:gap-6 flex-1 min-w-0">
+                                   <div className="w-10 h-10 bg-red-500/10 border border-red-500/20 rounded flex items-center justify-center flex-shrink-0">
+                                     <Zap className="w-5 h-5 text-yellow-500" />
+                                   </div>
+                                   <div className="space-y-1 min-w-0 flex-1">
+                                     {isEditingThis ? (
+                                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                         <input
+                                           type="text"
+                                           value={editingKeyValue}
+                                           onChange={(e) => setEditingKeyValue(e.target.value)}
+                                           placeholder="ENTER NEW KEY (MIN 4 CHARS)"
+                                           className="flex-1 bg-black border border-[#00FF00] px-3 py-2 text-xs md:text-sm font-black tracking-widest uppercase text-[#00FF00] outline-none"
+                                           autoFocus
+                                         />
+                                         <div className="flex items-center gap-2">
+                                           <button
+                                             type="button"
+                                             disabled={isUpdatingKey}
+                                             onClick={() => updateLicenseKey(k.id, k.createdAt)}
+                                             className="px-3 py-2 bg-[#00FF00] text-black font-black text-[10px] uppercase flex items-center gap-1 hover:bg-[#00FF00]/80 disabled:opacity-50"
+                                           >
+                                             {isUpdatingKey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                                             <span>SAVE KEY</span>
+                                           </button>
+                                           <button
+                                             type="button"
+                                             onClick={() => {
+                                               setEditingKeyId(null);
+                                               setEditingKeyValue('');
+                                             }}
+                                             className="px-3 py-2 border border-white/20 text-white/70 hover:text-white text-[10px] font-black uppercase"
+                                           >
+                                             CANCEL
+                                           </button>
+                                         </div>
+                                       </div>
+                                     ) : (
+                                       <div className="text-sm md:text-lg font-black tracking-[0.2em] text-white truncate select-all">
+                                         [{k.key}]
+                                       </div>
+                                     )}
+                                     <div className="text-[8px] opacity-40 uppercase font-bold tracking-widest truncate">
+                                       UID: {k.id} // SECURE_ACCESS_LICENSE {k.updatedAt ? `// UPDATED` : ''}
+                                     </div>
+                                   </div>
                                  </div>
-                                 <div className="space-y-1 min-w-0">
-                                   <div className="text-sm md:text-lg font-black tracking-[0.2em] text-white truncate">[{k.key}]</div>
-                                   <div className="text-[8px] opacity-30 uppercase font-bold tracking-widest truncate">UID: {k.id} // SECURE_ACCESS_LICENSE</div>
-                                 </div>
+
+                                 {!isEditingThis && (
+                                   <div className="flex items-center gap-2 justify-end flex-shrink-0">
+                                     <button 
+                                       onClick={() => {
+                                         copyToClipboard(k.key);
+                                         setCopiedAdminKeyId(k.id);
+                                         addLog(`COPIED_KEY: ${k.key}`);
+                                         setTimeout(() => setCopiedAdminKeyId(null), 1500);
+                                       }}
+                                       className="px-3 py-2 border border-white/15 hover:border-white/50 text-white/70 hover:text-white text-[10px] font-black uppercase flex items-center gap-1.5 transition-all"
+                                       title="Copy Key"
+                                     >
+                                       {copiedAdminKeyId === k.id ? <Check className="w-3.5 h-3.5 text-[#00FF00]" /> : <Copy className="w-3.5 h-3.5" />}
+                                       <span>{copiedAdminKeyId === k.id ? 'COPIED' : 'COPY'}</span>
+                                     </button>
+                                     <button 
+                                       onClick={() => {
+                                         setEditingKeyId(k.id);
+                                         setEditingKeyValue(k.key);
+                                         setAdminFeedback(null);
+                                       }}
+                                       className="px-3 py-2 border border-cyan-400/40 bg-cyan-500/10 hover:bg-cyan-400 text-cyan-300 hover:text-black text-[10px] font-black uppercase flex items-center gap-1.5 transition-all"
+                                       title="Change / Edit Key"
+                                     >
+                                       <Pencil className="w-3.5 h-3.5" />
+                                       <span>CHANGE</span>
+                                     </button>
+                                     <button 
+                                       onClick={() => deleteKey(k.id, k.key)}
+                                       className="px-3 py-2 border border-red-500/30 hover:border-red-500 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-black text-[10px] font-black uppercase flex items-center gap-1.5 transition-all"
+                                       title="Delete Key"
+                                     >
+                                       <Trash2 className="w-3.5 h-3.5" />
+                                       <span>DELETE</span>
+                                     </button>
+                                   </div>
+                                 )}
                                </div>
-                               <div className="flex items-center gap-3 justify-end">
-                                 <button 
-                                   onClick={() => copyToClipboard(k.key)}
-                                   className="p-2 border border-white/10 hover:border-white/40 opacity-40 hover:opacity-100 transition-all"
-                                 >
-                                   <Copy className="w-4 h-4" />
-                                 </button>
-                                 <button 
-                                   onClick={() => deleteKey(k.id)}
-                                   className="p-2 border border-red-500/20 hover:border-red-500 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-black transition-all"
-                                 >
-                                   <Lock className="w-4 h-4" />
-                                 </button>
-                               </div>
-                             </div>
-                           ))
+                             );
+                           })
                          )}
                        </div>
                     </div>
@@ -2208,43 +2418,55 @@ export default function App() {
 
       {/* Mobile Bottom Navigation */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 h-16 bg-black border-t border-[#00FF00]/20 flex items-center justify-around px-2 z-[60] backdrop-blur-lg">
-         <MobileNavBtn 
-           active={currentView === 'home'} 
-           icon={<Home className="w-5 h-5" />} 
-           label="Home" 
-           onClick={() => { setCurrentView('home'); setSelectedCategory(null); }} 
-         />
-         <MobileNavBtn 
-           active={currentView === 'movies'} 
-           icon={<Film className="w-5 h-5" />} 
-           label="Movies" 
-           onClick={() => { setCurrentView('movies'); setSelectedCategory(null); }} 
-         />
-         <MobileNavBtn 
-           active={currentView === 'series'} 
-           icon={<Tv className="w-5 h-5" />} 
-           label="Series" 
-           onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
-         />
-         <MobileNavBtn 
-           active={currentView === 'live'} 
-           icon={<Radio className="w-5 h-5 text-yellow-400" />} 
-           label="Live TV" 
-           onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
-         />
-         <MobileNavBtn 
-           active={showMobileCats} 
-           icon={<Filter className="w-5 h-5" />} 
-           label="Filter" 
-           onClick={() => setShowMobileCats(!showMobileCats)} 
-           disabled={currentView === 'home' || currentView === 'admin_panel'}
-         />
-         {auth.username === adminAuth.username && (
+         {(!isAdminSession || isDataLoaded) && (
+           <>
+             <MobileNavBtn 
+               active={currentView === 'home'} 
+               icon={<Home className="w-5 h-5" />} 
+               label="Home" 
+               onClick={() => { setCurrentView('home'); setSelectedCategory(null); }} 
+             />
+             <MobileNavBtn 
+               active={currentView === 'movies'} 
+               icon={<Film className="w-5 h-5" />} 
+               label="Movies" 
+               onClick={() => { setCurrentView('movies'); setSelectedCategory(null); }} 
+             />
+             <MobileNavBtn 
+               active={currentView === 'series'} 
+               icon={<Tv className="w-5 h-5" />} 
+               label="Series" 
+               onClick={() => { setCurrentView('series'); setSelectedCategory(null); }} 
+             />
+             <MobileNavBtn 
+               active={currentView === 'live'} 
+               icon={<Radio className="w-5 h-5 text-yellow-400" />} 
+               label="Live TV" 
+               onClick={() => { setCurrentView('live'); setSelectedCategory(null); }} 
+             />
+             <MobileNavBtn 
+               active={showMobileCats} 
+               icon={<Filter className="w-5 h-5" />} 
+               label="Filter" 
+               onClick={() => setShowMobileCats(!showMobileCats)} 
+               disabled={currentView === 'home' || currentView === 'admin_panel'}
+             />
+           </>
+         )}
+         {(isAdminSession || auth.username === adminAuth.username) && (
            <MobileNavBtn 
              active={currentView === 'admin_panel'} 
              icon={<Shield className="w-5 h-5 text-red-500" />} 
              label="Keys" 
              onClick={() => { setCurrentView('admin_panel'); setSelectedCategory(null); }} 
+           />
+         )}
+         {isAdminSession && !isDataLoaded && (
+           <MobileNavBtn 
+             active={false} 
+             icon={<Key className="w-5 h-5 text-[#00FF00]" />} 
+             label="Login" 
+             onClick={handleLogout} 
            />
          )}
       </nav>
