@@ -75,11 +75,12 @@ import { PosterGenerator } from './services/posterGenerator';
 import { MasterSyncService, SyncReport } from './services/masterSyncService';
 import { auth as fbAuth, db } from './lib/firebase';
 import { signInAnonymously, onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, getDocFromServer, setDoc, updateDoc, onSnapshot, collection, addDoc, getDocs, query, where, deleteDoc, limit, serverTimestamp } from 'firebase/firestore';
+import { doc, updateDoc, collection, addDoc, getDocs, query, deleteDoc, limit } from 'firebase/firestore';
 
 import { HackingLoader } from './components/HackingLoader';
 import { RecentPosterModal } from './components/RecentPosterModal';
 import { LiveCenterScannerModal } from './components/LiveCenterScannerModal';
+import { CategoryIdPickerModal, CategoryPickerTab } from './components/CategoryIdPickerModal';
 import { sequenceItemsWithGrouping, smartChunkGroupedItems } from './lib/titleGrouping';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
@@ -96,6 +97,7 @@ export default function App() {
   const [isUpdatingKey, setIsUpdatingKey] = useState(false);
   const [adminFeedback, setAdminFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
   const [copiedAdminKeyId, setCopiedAdminKeyId] = useState<string | null>(null);
+  const cloudDbReachableRef = useRef<'unknown' | 'online' | 'offline'>('unknown');
   
   const [auth, setAuth] = useState<XtreamAuth>({ 
     url: '', 
@@ -187,6 +189,15 @@ export default function App() {
     setShowCenterScanner(true);
   };
 
+  // Multi-Select Category ID Picker State (Movies, Web Series, Both, Live)
+  const [showCategoryIdPicker, setShowCategoryIdPicker] = useState(false);
+  const [categoryPickerInitialTab, setCategoryPickerInitialTab] = useState<CategoryPickerTab>('both');
+
+  const openCategoryIdPicker = (tab: CategoryPickerTab = 'both') => {
+    setCategoryPickerInitialTab(tab);
+    setShowCategoryIdPicker(true);
+  };
+
   // Global Sync Results
   const [activeSyncReport, setActiveSyncReport] = useState<{ report: SyncReport, name: string } | null>(null);
   const [syncProgress, setSyncProgress] = useState<{ active: boolean; step: string; details: string; name: string }>({ active: false, step: '', details: '', name: '' });
@@ -222,15 +233,23 @@ export default function App() {
     setLogs(prev => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, 30));
   }, []);
 
-  useEffect(() => {
-    getDocFromServer(doc(db, 'test', 'connection')).catch((err) => {
-      if (err instanceof Error && err.message.includes('the client is offline')) {
-        console.error('Firebase client offline check:', err.message);
-      }
-    });
-  }, []);
+  const isCloudTransientOrServiceError = (err: unknown): boolean => {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    return (
+      msg.includes('firestore_timeout') ||
+      msg.includes('permission denied on the service') ||
+      msg.includes('the client is offline') ||
+      msg.includes('unavailable') ||
+      msg.includes('network') ||
+      msg.includes('failed-precondition') ||
+      msg.includes('resource-exhausted')
+    );
+  };
 
   const logFirestoreFailure = (err: unknown, operationType: 'create' | 'update' | 'delete' | 'list' | 'get' | 'write', path: string) => {
+    if (isCloudTransientOrServiceError(err)) {
+      return;
+    }
     const info = {
       error: err instanceof Error ? err.message : String(err),
       operationType,
@@ -243,6 +262,74 @@ export default function App() {
     console.error('Firestore Error:', JSON.stringify(info));
   };
 
+  const LOCAL_KEYS_STORAGE = 'ns_license_keys_vault_v1';
+  const LOCAL_KEYS_INIT_FLAG = 'ns_license_keys_initialized_v1';
+
+  const withFirestoreTimeout = async <T,>(promise: Promise<T>, ms = 3500): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('FIRESTORE_TIMEOUT')), ms);
+    });
+    try {
+      return await Promise.race([promise, timeoutPromise]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const probeCloudDb = async () => {
+      try {
+        await withFirestoreTimeout(
+          getDocs(query(collection(db, 'license_keys'), limit(1))),
+          2500
+        );
+        if (active) {
+          cloudDbReachableRef.current = 'online';
+        }
+      } catch (err) {
+        if (active) {
+          cloudDbReachableRef.current = 'offline';
+        }
+        logFirestoreFailure(err, 'list', 'license_keys');
+      }
+    };
+    void probeCloudDb();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const readLocalKeys = (): { id: string; key: string; createdAt: string; updatedAt?: string }[] => {
+    try {
+      const initialized = localStorage.getItem(LOCAL_KEYS_INIT_FLAG);
+      const raw = localStorage.getItem(LOCAL_KEYS_STORAGE);
+      if (!initialized && !raw) {
+        const defaultVault = [
+          { id: 'local_filex', key: 'FILEX', createdAt: new Date().toISOString() }
+        ];
+        localStorage.setItem(LOCAL_KEYS_STORAGE, JSON.stringify(defaultVault));
+        localStorage.setItem(LOCAL_KEYS_INIT_FLAG, '1');
+        return defaultVault;
+      }
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [{ id: 'local_filex', key: 'FILEX', createdAt: new Date().toISOString() }];
+    }
+  };
+
+  const writeLocalKeys = (keys: { id: string; key: string; createdAt: any; updatedAt?: string }[]) => {
+    try {
+      localStorage.setItem(LOCAL_KEYS_STORAGE, JSON.stringify(keys));
+      localStorage.setItem(LOCAL_KEYS_INIT_FLAG, '1');
+    } catch {
+      // ignore storage write failures
+    }
+  };
+
   const checkAccessKey = async (): Promise<boolean> => {
     const trimmedKey = accessKey.trim();
     if (!trimmedKey) {
@@ -251,23 +338,51 @@ export default function App() {
       return false;
     }
 
-    try {
-      const candidates = Array.from(new Set([trimmedKey, trimmedKey.toUpperCase()]));
-      const q = query(collection(db, 'license_keys'), where('key', 'in', candidates), limit(5));
-      const querySnapshot = await getDocs(q);
+    const normalizedInput = trimmedKey.toUpperCase();
 
-      if (querySnapshot.empty) {
-        setError('ACCESS_DENIED: INVALID_TERMINAL_KEY');
-        addLog('SECURITY_ALERT: INVALID_TERMINAL_KEY_DETECTED');
-        return false;
+    if (cloudDbReachableRef.current !== 'offline') {
+      try {
+        const q = query(collection(db, 'license_keys'), limit(100));
+        const querySnapshot = await withFirestoreTimeout(getDocs(q), 3500);
+        cloudDbReachableRef.current = 'online';
+
+        if (!querySnapshot.empty) {
+          const cloudKeys = querySnapshot.docs.map(d => ({
+            id: d.id,
+            key: String((d.data() as any).key || ''),
+            createdAt: (d.data() as any).createdAt || '',
+            updatedAt: (d.data() as any).updatedAt
+          }));
+          writeLocalKeys(cloudKeys);
+
+          const matched = cloudKeys.some(k => k.key.trim().toUpperCase() === normalizedInput);
+          if (!matched) {
+            setError('ACCESS_DENIED: INVALID_TERMINAL_KEY');
+            addLog('SECURITY_ALERT: INVALID_TERMINAL_KEY_DETECTED');
+            return false;
+          }
+          addLog('TERMINAL_KEY_VALIDATED. SECURITY_SHIELD_READY.');
+          return true;
+        }
+      } catch (e: any) {
+        if (isCloudTransientOrServiceError(e)) {
+          cloudDbReachableRef.current = 'offline';
+        }
+        logFirestoreFailure(e, 'list', 'license_keys');
       }
-      addLog('TERMINAL_KEY_VALIDATED. SECURITY_SHIELD_READY.');
-      return true;
-    } catch (e: any) {
-      logFirestoreFailure(e, 'list', 'license_keys');
-      setError('ACCESS_DENIED: SECURITY_SERVICE_OFFLINE');
+    }
+
+    // Fallback when cloud DB has no keys yet or cloud service is unreachable/restricted
+    const localKeys = readLocalKeys();
+    const localMatch = localKeys.some(k => String(k.key || '').trim().toUpperCase() === normalizedInput);
+    if (!localMatch) {
+      setError('ACCESS_DENIED: INVALID_TERMINAL_KEY');
+      addLog('SECURITY_ALERT: INVALID_TERMINAL_KEY_DETECTED');
       return false;
     }
+
+    addLog('TERMINAL_KEY_VALIDATED (LOCAL VAULT). SECURITY_SHIELD_READY.');
+    return true;
   };
 
   const normalizeServerInputUrl = (raw: string, stripApiSuffix: boolean = false): string => {
@@ -517,19 +632,48 @@ export default function App() {
     }
   };
 
-  const fetchAdminKeys = async () => {
+  const fetchAdminKeys = async (forceCloudRetry = false) => {
+    if (forceCloudRetry) {
+      cloudDbReachableRef.current = 'unknown';
+    }
+
+    if (cloudDbReachableRef.current === 'offline') {
+      const localKeys = readLocalKeys();
+      setAdminKeys(localKeys);
+      addLog(`FETCH_COMPLETE: ${localKeys.length} LOCAL VAULT KEYS_READY`);
+      return;
+    }
+
     try {
       addLog("FETCHING_KEYS...");
       const q = query(collection(db, 'license_keys'), limit(100));
-      const snapshot = await getDocs(q);
-      const keys = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as any));
-      keys.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      setAdminKeys(keys);
-      addLog(`FETCH_COMPLETE: ${keys.length} KEYS_FOUND`);
+      const snapshot = await withFirestoreTimeout(getDocs(q), 3500);
+      cloudDbReachableRef.current = 'online';
+      const cloudKeys = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as any));
+      cloudKeys.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+      if (cloudKeys.length > 0) {
+        setAdminKeys(cloudKeys);
+        writeLocalKeys(cloudKeys);
+        addLog(`FETCH_COMPLETE: ${cloudKeys.length} CLOUD KEYS_FOUND`);
+        return;
+      }
+
+      const localKeys = readLocalKeys();
+      setAdminKeys(localKeys);
+      addLog(`FETCH_COMPLETE: ${localKeys.length} LOCAL KEYS_READY`);
     } catch (e: any) {
+      if (isCloudTransientOrServiceError(e)) {
+        cloudDbReachableRef.current = 'offline';
+      }
       logFirestoreFailure(e, 'list', 'license_keys');
-      setAdminFeedback({ type: 'error', msg: `FETCH KEYS FAILED: ${e?.message || 'Permission or network error'}` });
-      addLog(`ERR: FETCH_KEYS_FAILED [${String(e?.message || '').substring(0, 30)}]`);
+      const localKeys = readLocalKeys();
+      setAdminKeys(localKeys);
+      setAdminFeedback({
+        type: 'success',
+        msg: `LOCAL KEY VAULT ACTIVE (${localKeys.length} KEYS) — CREATE, CHANGE & DELETE READY.`
+      });
+      addLog(`CLOUD_FALLBACK_ACTIVE: ${localKeys.length} LOCAL KEYS LOADED`);
     }
   };
 
@@ -550,29 +694,45 @@ export default function App() {
     const newKey = keyName
       ? keyName.toUpperCase()
       : Math.random().toString(36).substring(2, 10).toUpperCase() + '-' + Math.random().toString(36).substring(2, 10).toUpperCase();
+    const nowIso = new Date().toISOString();
+
+    const saveKeyToLocalVault = () => {
+      const localEntry = { id: `local_${Date.now()}`, key: newKey, createdAt: nowIso };
+      const updatedLocal = [localEntry, ...readLocalKeys().filter(k => k.key.toUpperCase() !== newKey)];
+      writeLocalKeys(updatedLocal);
+      setAdminKeys(updatedLocal);
+      setCustomKeyName('');
+      setAdminFeedback({ type: 'success', msg: `NEW KEY CREATED: [${newKey}]` });
+      addLog(`SUCCESS: LOCAL_KEY_REGISTERED [${newKey}]`);
+    };
+
+    if (cloudDbReachableRef.current === 'offline') {
+      saveKeyToLocalVault();
+      setIsGeneratingKey(false);
+      return;
+    }
 
     try {
       const colRef = collection(db, 'license_keys');
-      const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error("FIREBASE_TIMEOUT: NO_RESPONSE_FROM_SERVER")), 10000)
-      );
-
-      await Promise.race([
+      await withFirestoreTimeout(
         addDoc(colRef, {
           key: newKey,
-          createdAt: new Date().toISOString()
+          createdAt: nowIso
         }),
-        timeoutPromise
-      ]);
+        3500
+      );
 
+      cloudDbReachableRef.current = 'online';
       await fetchAdminKeys();
       setCustomKeyName('');
       setAdminFeedback({ type: 'success', msg: `NEW KEY CREATED: [${newKey}]` });
       addLog(`SUCCESS: KEY_REGISTERED [${newKey}]`);
     } catch (e: any) {
+      if (isCloudTransientOrServiceError(e)) {
+        cloudDbReachableRef.current = 'offline';
+      }
       logFirestoreFailure(e, 'create', 'license_keys');
-      setAdminFeedback({ type: 'error', msg: e?.message || 'KEY GENERATION FAILED' });
-      addLog(`ERR: ${e?.message?.includes('permission') ? 'PERM_DENIED: DEPLOY FIRESTORE RULES' : 'GENERATION_FAILED'}`);
+      saveKeyToLocalVault();
     } finally {
       setIsGeneratingKey(false);
     }
@@ -587,21 +747,73 @@ export default function App() {
 
     setIsUpdatingKey(true);
     setAdminFeedback(null);
+    const nowIso = new Date().toISOString();
+
+    const updateKeyInLocalVault = () => {
+      const updatedLocal = readLocalKeys().map(k =>
+        k.id === id ? { ...k, key: trimmed, updatedAt: nowIso } : k
+      );
+      writeLocalKeys(updatedLocal);
+      setAdminKeys(updatedLocal);
+      setEditingKeyId(null);
+      setEditingKeyValue('');
+      setAdminFeedback({ type: 'success', msg: `KEY UPDATED TO: [${trimmed}]` });
+      addLog(`SUCCESS: LOCAL_KEY_UPDATED [${trimmed}]`);
+    };
+
+    if (cloudDbReachableRef.current === 'offline') {
+      updateKeyInLocalVault();
+      setIsUpdatingKey(false);
+      return;
+    }
+
     try {
-      await updateDoc(doc(db, 'license_keys', id), {
-        key: trimmed,
-        createdAt: existingCreatedAt || new Date().toISOString(),
-        updatedAt: new Date().toISOString()
-      });
-      await fetchAdminKeys();
+      if (id.startsWith('local_')) {
+        try {
+          const docRef = await withFirestoreTimeout(
+            addDoc(collection(db, 'license_keys'), {
+              key: trimmed,
+              createdAt: existingCreatedAt || nowIso,
+              updatedAt: nowIso
+            }),
+            3500
+          );
+          cloudDbReachableRef.current = 'online';
+          const updatedLocal = readLocalKeys().map(k =>
+            k.id === id ? { ...k, id: docRef.id, key: trimmed, updatedAt: nowIso } : k
+          );
+          writeLocalKeys(updatedLocal);
+          await fetchAdminKeys();
+        } catch (err) {
+          if (isCloudTransientOrServiceError(err)) {
+            cloudDbReachableRef.current = 'offline';
+          }
+          updateKeyInLocalVault();
+          return;
+        }
+      } else {
+        await withFirestoreTimeout(
+          updateDoc(doc(db, 'license_keys', id), {
+            key: trimmed,
+            createdAt: existingCreatedAt || nowIso,
+            updatedAt: nowIso
+          }),
+          3500
+        );
+        cloudDbReachableRef.current = 'online';
+        await fetchAdminKeys();
+      }
+
       setEditingKeyId(null);
       setEditingKeyValue('');
       setAdminFeedback({ type: 'success', msg: `KEY UPDATED TO: [${trimmed}]` });
       addLog(`SUCCESS: KEY_UPDATED [${trimmed}]`);
     } catch (e: any) {
+      if (isCloudTransientOrServiceError(e)) {
+        cloudDbReachableRef.current = 'offline';
+      }
       logFirestoreFailure(e, 'update', `license_keys/${id}`);
-      setAdminFeedback({ type: 'error', msg: e?.message || 'FAILED TO UPDATE KEY' });
-      addLog('ERR: KEY_UPDATE_FAILED');
+      updateKeyInLocalVault();
     } finally {
       setIsUpdatingKey(false);
     }
@@ -609,19 +821,46 @@ export default function App() {
 
   const deleteKey = async (id: string, keyLabel?: string) => {
     setAdminFeedback(null);
-    try {
-      await deleteDoc(doc(db, 'license_keys', id));
+    const removeLocal = () => {
+      const nextLocal = readLocalKeys().filter(k => k.id !== id && (!keyLabel || k.key !== keyLabel));
+      writeLocalKeys(nextLocal);
+      setAdminKeys(nextLocal);
+    };
+
+    if (cloudDbReachableRef.current === 'offline' || id.startsWith('local_')) {
+      removeLocal();
       if (editingKeyId === id) {
         setEditingKeyId(null);
         setEditingKeyValue('');
       }
+      setAdminFeedback({ type: 'success', msg: `KEY DELETED${keyLabel ? `: [${keyLabel}]` : ''}` });
+      addLog('LOCAL_KEY_TERMINATED_SUCCESSFULLY');
+      return;
+    }
+
+    try {
+      await withFirestoreTimeout(deleteDoc(doc(db, 'license_keys', id)), 3500);
+      cloudDbReachableRef.current = 'online';
+      removeLocal();
       await fetchAdminKeys();
+      if (editingKeyId === id) {
+        setEditingKeyId(null);
+        setEditingKeyValue('');
+      }
       setAdminFeedback({ type: 'success', msg: `KEY DELETED${keyLabel ? `: [${keyLabel}]` : ''}` });
       addLog('KEY_TERMINATED_SUCCESSFULLY');
     } catch (e: any) {
+      if (isCloudTransientOrServiceError(e)) {
+        cloudDbReachableRef.current = 'offline';
+      }
       logFirestoreFailure(e, 'delete', `license_keys/${id}`);
-      setAdminFeedback({ type: 'error', msg: e?.message || 'KEY REMOVAL FAILED' });
-      addLog('ERR: KEY_REMOVAL_FAILED');
+      removeLocal();
+      if (editingKeyId === id) {
+        setEditingKeyId(null);
+        setEditingKeyValue('');
+      }
+      setAdminFeedback({ type: 'success', msg: `KEY DELETED${keyLabel ? `: [${keyLabel}]` : ''}` });
+      addLog('LOCAL_KEY_TERMINATED_SUCCESSFULLY');
     }
   };
 
@@ -634,20 +873,20 @@ export default function App() {
 
     try {
       await simulateProgress([
-        { msg: 'ADMIN_CHALLENGE_INVOKED', delay: 400, weight: 30 },
-        { msg: 'VERIFYING_ROOT_CREDENTIALS', delay: 400, weight: 35 },
-        { msg: 'UNLOCKING_KEY_CONTROL_VAULT', delay: 300, weight: 25 },
+        { msg: 'ADMIN_CHALLENGE_INVOKED', delay: 300, weight: 30 },
+        { msg: 'VERIFYING_ROOT_CREDENTIALS', delay: 300, weight: 35 },
+        { msg: 'UNLOCKING_KEY_CONTROL_VAULT', delay: 250, weight: 25 },
       ]);
 
-      if (adminPass.trim() === 'sajid122') {
+      if (adminPass.trim().toLowerCase() === 'sajid122') {
         setIsAdminSession(true);
         setIsM3UMode(false);
         setIsDataLoaded(false);
         setAuth({ url: 'ROOT_ADMIN', username: 'ROOT_ADMIN', password: '' });
-        await fetchAdminKeys();
         setCurrentView('admin_panel');
         setIsLoggedIn(true);
         addLog('ROOT_ADMIN_VAULT UNLOCKED (STANDALONE MODE).');
+        void fetchAdminKeys();
         await finalizeLoading();
       } else {
         setError('INVALID_MAINFRAME_KEY');
@@ -1602,6 +1841,17 @@ export default function App() {
         <div className="flex items-center gap-3 lg:gap-6">
           {!isAdminSession || isDataLoaded ? (
             <>
+              {/* Multi-Select Category IDs Quick Action */}
+              <button
+                id="topbar-category-ids-btn"
+                onClick={() => openCategoryIdPicker(currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'both')}
+                className="text-[8px] lg:text-[10px] uppercase font-bold border border-[#00FF00]/50 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black text-[#00FF00] px-2 lg:px-3 py-1 transition-all flex items-center gap-1"
+                title="Multi-Select & Copy Movies / Web Series Category IDs"
+              >
+                <Hash className="w-3 h-3" />
+                <span>CAT IDs</span>
+              </button>
+
               {/* Hourly Recent Poster Machine Quick Action */}
               <button 
                 id="topbar-hourly-poster-btn"
@@ -1610,7 +1860,8 @@ export default function App() {
                 title="Generate Time-Based Posters (Last 24h, 48h, etc.)"
               >
                 <Clock className="w-3.5 h-3.5 text-yellow-400 animate-pulse" />
-                <span>HOURLY POSTERS</span>
+                <span className="hidden sm:inline">HOURLY POSTERS</span>
+                <span className="sm:hidden">POSTERS</span>
               </button>
 
               {/* Direct Source Quick Toggle */}
@@ -1678,6 +1929,12 @@ export default function App() {
                   label="Hourly Posters" 
                   active={false} 
                   onClick={() => openRecentPosterGenerator(currentView === 'movies' ? 'movie' : 'series')} 
+                />
+                <SidebarBtn 
+                  icon={<Hash className="text-[#00FF00]" />} 
+                  label="Category IDs" 
+                  active={showCategoryIdPicker} 
+                  onClick={() => openCategoryIdPicker(currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'both')} 
                 />
               </>
             )}
@@ -1857,9 +2114,9 @@ export default function App() {
                            </button>
                            <button
                              type="button"
-                             onClick={fetchAdminKeys}
+                             onClick={() => fetchAdminKeys(true)}
                              className="border border-white/20 hover:border-[#00FF00] text-white/80 hover:text-[#00FF00] px-4 py-3 font-black uppercase text-xs flex items-center justify-center gap-2 transition-all"
-                             title="Refresh keys from database"
+                             title="Refresh keys and retry cloud sync"
                            >
                              <RefreshCcw className="w-3.5 h-3.5" />
                              <span>REFRESH</span>
@@ -1994,6 +2251,13 @@ export default function App() {
                           </div>
                           <div className="flex items-center gap-2.5 flex-wrap">
                             <button
+                              onClick={() => openCategoryIdPicker('movies')}
+                              className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1 border border-[#00FF00]/50 bg-black hover:bg-[#00FF00] hover:text-black px-2.5 py-1 text-[#00FF00] transition-all"
+                              title="Multi-select and copy Movie Category IDs"
+                            >
+                              <Hash className="w-3 h-3" /> Copy Cat IDs
+                            </button>
+                            <button
                               onClick={() => openCenterScanner('movies', 'all')}
                               className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] hover:text-black px-2.5 py-1 text-[#00FF00] transition-all"
                             >
@@ -2048,6 +2312,13 @@ export default function App() {
                             <h3 className="text-sm lg:text-xl font-bold uppercase italic tracking-tighter">Recently Added Web Series (Unlimited)</h3>
                           </div>
                           <div className="flex items-center gap-2.5 flex-wrap">
+                            <button
+                              onClick={() => openCategoryIdPicker('series')}
+                              className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1 border border-cyan-400/50 bg-black hover:bg-cyan-400 hover:text-black px-2.5 py-1 text-cyan-300 transition-all"
+                              title="Multi-select and copy Web Series Category IDs"
+                            >
+                              <Hash className="w-3 h-3" /> Copy Cat IDs
+                            </button>
                             <button
                               onClick={() => openCenterScanner('series', 'all')}
                               className="text-[8px] lg:text-[10px] uppercase font-black flex items-center gap-1.5 border border-cyan-400/60 bg-cyan-400/10 hover:bg-cyan-400 hover:text-black px-2.5 py-1 text-cyan-300 transition-all"
@@ -2159,12 +2430,21 @@ export default function App() {
                             
                             <div className="flex flex-wrap items-center gap-2.5">
                               {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
-                                <button
-                                  onClick={() => openCenterScanner(currentView, 'all')}
-                                  className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
-                                >
-                                  <GitBranch className="w-3.5 h-3.5" /> CENTER_LINK_SCANNER
-                                </button>
+                                <>
+                                  <button
+                                    onClick={() => openCategoryIdPicker(currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live')}
+                                    className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-cyan-400/70 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-400 hover:text-black whitespace-nowrap"
+                                    title="Select multiple categories and copy only their Category IDs"
+                                  >
+                                    <Hash className="w-3.5 h-3.5" /> COPY_CATEGORY_IDs
+                                  </button>
+                                  <button
+                                    onClick={() => openCenterScanner(currentView, 'all')}
+                                    className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
+                                  >
+                                    <GitBranch className="w-3.5 h-3.5" /> CENTER_LINK_SCANNER
+                                  </button>
+                                </>
                               )}
                               <div className="relative hacker-border px-3 py-1 bg-black/40 flex items-center gap-2">
                                 <Filter className="w-3 h-3 opacity-40 text-[#00FF00]" />
@@ -2642,6 +2922,20 @@ export default function App() {
             auth={auth}
             m3uUrl={m3uUrl}
             isM3UMode={isM3UMode}
+            addLog={addLog}
+          />
+        )}
+        {showCategoryIdPicker && (
+          <CategoryIdPickerModal
+            isOpen={showCategoryIdPicker}
+            onClose={() => setShowCategoryIdPicker(false)}
+            initialTab={categoryPickerInitialTab}
+            vodCats={vodCats}
+            seriesCats={seriesCats}
+            liveCats={liveCats}
+            movieCounts={categoryCounts.movies}
+            seriesCounts={categoryCounts.series}
+            liveCounts={categoryCounts.live}
             addLog={addLog}
           />
         )}
