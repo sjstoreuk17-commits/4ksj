@@ -62,7 +62,8 @@ import {
   GitBranch,
   Pencil,
   Trash2,
-  Check
+  Check,
+  Upload
 } from 'lucide-react';
 import { XtreamService } from './lib/xtreamService';
 import JSZip from 'jszip';
@@ -81,6 +82,8 @@ import { HackingLoader } from './components/HackingLoader';
 import { RecentPosterModal } from './components/RecentPosterModal';
 import { LiveCenterScannerModal } from './components/LiveCenterScannerModal';
 import { CategoryIdPickerModal, CategoryPickerTab } from './components/CategoryIdPickerModal';
+import { CorexUploadModal } from './components/CorexUploadModal';
+import { CorexMediaType } from './services/corexService';
 import { sequenceItemsWithGrouping, smartChunkGroupedItems } from './lib/titleGrouping';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
@@ -196,6 +199,21 @@ export default function App() {
   const openCategoryIdPicker = (tab: CategoryPickerTab = 'both') => {
     setCategoryPickerInitialTab(tab);
     setShowCategoryIdPicker(true);
+  };
+
+  // Password-Protected Corex Server Upload & Multi-Category Smart Sync State
+  const [showCorexModal, setShowCorexModal] = useState(false);
+  const [corexInitialMediaType, setCorexInitialMediaType] = useState<CorexMediaType>('movie');
+  const [corexInitialCatId, setCorexInitialCatId] = useState<string | null>(null);
+  const [corexSessionToken, setCorexSessionToken] = useState<string | null>(null);
+
+  const openCorexUpload = (
+    mediaType: CorexMediaType = 'movie',
+    catId: string | null = null
+  ) => {
+    setCorexInitialMediaType(mediaType);
+    setCorexInitialCatId(catId && catId !== 'all' && catId !== 'recently_added' ? catId : null);
+    setShowCorexModal(true);
   };
 
   // Global Sync Results
@@ -1031,6 +1049,8 @@ export default function App() {
     setCurrentSeries([]);
     setCurrentLive([]);
     setAuth({ url: '', username: '', password: '' });
+    setCorexSessionToken(null);
+    setShowCorexModal(false);
     localStorage.removeItem('xtream_auth_active');
     addLog('SESSION TERMINATED.');
   };
@@ -1841,6 +1861,18 @@ export default function App() {
         <div className="flex items-center gap-3 lg:gap-6">
           {!isAdminSession || isDataLoaded ? (
             <>
+              {/* Upload & Sync to Corex Server Quick Action */}
+              <button
+                id="topbar-corex-upload-btn"
+                onClick={() => openCorexUpload(currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'movie', selectedCategory)}
+                className="text-[8px] lg:text-[10px] uppercase font-bold border border-fuchsia-400/70 bg-fuchsia-500/15 hover:bg-fuchsia-400 hover:text-black text-fuchsia-300 px-2 lg:px-3 py-1 transition-all flex items-center gap-1 shadow-[0_0_12px_rgba(232,121,249,0.2)]"
+                title="Upload categories or smart-sync missing content to Corex Server"
+              >
+                <Upload className="w-3 h-3" />
+                <span className="hidden sm:inline">UPLOAD COREX</span>
+                <span className="sm:hidden">COREX</span>
+              </button>
+
               {/* Multi-Select Category IDs Quick Action */}
               <button
                 id="topbar-category-ids-btn"
@@ -1935,6 +1967,12 @@ export default function App() {
                   label="Category IDs" 
                   active={showCategoryIdPicker} 
                   onClick={() => openCategoryIdPicker(currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'both')} 
+                />
+                <SidebarBtn 
+                  icon={<Upload className="text-fuchsia-400" />} 
+                  label="Upload to Corex" 
+                  active={showCorexModal} 
+                  onClick={() => openCorexUpload(currentView === 'series' ? 'series' : currentView === 'live' ? 'live' : 'movie', selectedCategory)} 
                 />
               </>
             )}
@@ -2432,6 +2470,13 @@ export default function App() {
                               {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
                                 <>
                                   <button
+                                    onClick={() => openCorexUpload(currentView === 'movies' ? 'movie' : currentView, null)}
+                                    className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-fuchsia-400/80 bg-fuchsia-500/15 text-fuchsia-300 hover:bg-fuchsia-400 hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(232,121,249,0.2)]"
+                                    title="Upload whole categories or smart-sync missing items to Corex Server"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" /> UPLOAD_TO_COREX
+                                  </button>
+                                  <button
                                     onClick={() => openCategoryIdPicker(currentView === 'movies' ? 'movies' : currentView === 'series' ? 'series' : 'live')}
                                     className="btn-hacker py-1.5 px-3 text-[9px] lg:text-[10px] flex items-center gap-1.5 border-cyan-400/70 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-400 hover:text-black whitespace-nowrap"
                                     title="Select multiple categories and copy only their Category IDs"
@@ -2515,24 +2560,40 @@ export default function App() {
                                       </span>
                                     </div>
 
-                                    {/* Direct Single-Category Scan Action for Live TV, Movies & Web Series */}
+                                    {/* Direct Single-Category Scan & Corex Upload Actions for Live TV, Movies & Web Series */}
                                     {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openCenterScanner(currentView, cat.category_id);
-                                        }}
-                                        className="mt-2.5 w-full py-1 px-2 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] text-[#00FF00] hover:text-black rounded text-[8.5px] font-mono font-black uppercase flex items-center justify-center gap-1 transition-all"
-                                        title={`Scan ${cat.category_name} for shifted center links`}
-                                      >
-                                        <GitBranch className="w-2.5 h-2.5" />
-                                        <span>
-                                          {cat.category_id === 'all'
-                                            ? `SCAN ALL ${currentView === 'movies' ? 'MOVIES' : currentView === 'series' ? 'SERIES' : 'LIVE'}`
-                                            : 'SCAN CATEGORY'}
-                                        </span>
-                                      </button>
+                                      <div className="mt-2.5 w-full flex flex-col gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openCenterScanner(currentView, cat.category_id);
+                                          }}
+                                          className="w-full py-1 px-2 border border-[#00FF00]/60 bg-[#00FF00]/10 hover:bg-[#00FF00] text-[#00FF00] hover:text-black rounded text-[8.5px] font-mono font-black uppercase flex items-center justify-center gap-1 transition-all"
+                                          title={`Scan ${cat.category_name} for shifted center links`}
+                                        >
+                                          <GitBranch className="w-2.5 h-2.5" />
+                                          <span>
+                                            {cat.category_id === 'all'
+                                              ? `SCAN ALL ${currentView === 'movies' ? 'MOVIES' : currentView === 'series' ? 'SERIES' : 'LIVE'}`
+                                              : 'SCAN CATEGORY'}
+                                          </span>
+                                        </button>
+                                        {cat.category_id !== 'all' && cat.category_id !== 'recently_added' && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openCorexUpload(currentView === 'movies' ? 'movie' : currentView, cat.category_id);
+                                            }}
+                                            className="w-full py-1 px-2 border border-fuchsia-400/70 bg-fuchsia-500/15 hover:bg-fuchsia-400 text-fuchsia-300 hover:text-black rounded text-[8.5px] font-mono font-black uppercase flex items-center justify-center gap-1 transition-all"
+                                            title={`Upload ${cat.category_name} directly to Corex Server`}
+                                          >
+                                            <Upload className="w-2.5 h-2.5" />
+                                            <span>UPLOAD COREX</span>
+                                          </button>
+                                        )}
+                                      </div>
                                     )}
                                   </div>
                                 );
@@ -2570,17 +2631,27 @@ export default function App() {
                             </div>
                             <div className="flex flex-wrap items-center gap-2 lg:gap-4">
                               {(currentView === 'live' || currentView === 'movies' || currentView === 'series') && (
-                                <button
-                                  id="cat-center-scanner-btn"
-                                  onClick={() => openCenterScanner(currentView, selectedCategory)}
-                                  className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
-                                  title="Scan this category or full catalog for shifted center links"
-                                >
-                                  <GitBranch className="w-3 h-3" />{' '}
-                                  {selectedCategory === 'all'
-                                    ? `SCAN_ALL_${currentView.toUpperCase()}`
-                                    : 'SCAN_THIS_CATEGORY'}
-                                </button>
+                                <>
+                                  <button
+                                    id="cat-corex-upload-btn"
+                                    onClick={() => openCorexUpload(currentView === 'movies' ? 'movie' : currentView, selectedCategory)}
+                                    className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-fuchsia-400/80 bg-fuchsia-500/15 text-fuchsia-300 hover:bg-fuchsia-400 hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(232,121,249,0.2)]"
+                                    title="Upload this category or smart-sync missing content to Corex Server"
+                                  >
+                                    <Upload className="w-3 h-3" /> UPLOAD_TO_COREX
+                                  </button>
+                                  <button
+                                    id="cat-center-scanner-btn"
+                                    onClick={() => openCenterScanner(currentView, selectedCategory)}
+                                    className="btn-hacker py-1 px-3 text-[8px] lg:text-[10px] flex items-center gap-1.5 border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00] hover:bg-[#00FF00] hover:text-black whitespace-nowrap shadow-[0_0_12px_rgba(0,255,0,0.2)]"
+                                    title="Scan this category or full catalog for shifted center links"
+                                  >
+                                    <GitBranch className="w-3 h-3" />{' '}
+                                    {selectedCategory === 'all'
+                                      ? `SCAN_ALL_${currentView.toUpperCase()}`
+                                      : 'SCAN_THIS_CATEGORY'}
+                                  </button>
+                                </>
                               )}
                               {currentView !== 'live' && (
                                 <button
@@ -2936,6 +3007,27 @@ export default function App() {
             movieCounts={categoryCounts.movies}
             seriesCounts={categoryCounts.series}
             liveCounts={categoryCounts.live}
+            addLog={addLog}
+          />
+        )}
+        {showCorexModal && (
+          <CorexUploadModal
+            isOpen={showCorexModal}
+            onClose={() => setShowCorexModal(false)}
+            sessionToken={corexSessionToken}
+            onSessionTokenChange={setCorexSessionToken}
+            initialMediaType={corexInitialMediaType}
+            initialSourceCategoryId={corexInitialCatId}
+            vodCats={vodCats}
+            seriesCats={seriesCats}
+            liveCats={liveCats}
+            movies={currentStreams}
+            seriesList={currentSeries}
+            liveStreams={currentLive}
+            xtream={xtream}
+            auth={auth}
+            m3uUrl={m3uUrl}
+            isM3UMode={isM3UMode}
             addLog={addLog}
           />
         )}

@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { inspectRedirectChain } from './api/_resolver.ts';
+import { registerCorexRoutes } from './api/_corex.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,7 +19,10 @@ async function startServer() {
   const PORT = 3000;
 
   // Middleware for JSON parsing
-  app.use(express.json());
+  app.use(express.json({ limit: '10mb' }));
+
+  // Authenticated Corex Xtream-Masters Server Upload & Sync routes
+  registerCorexRoutes(app);
 
 // In-memory cache for Xtream data
 let xtreamCache: Record<string, any> = {};
