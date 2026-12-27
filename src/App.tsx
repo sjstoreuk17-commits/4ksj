@@ -85,6 +85,7 @@ import { CategoryIdPickerModal, CategoryPickerTab } from './components/CategoryI
 import { CorexUploadModal } from './components/CorexUploadModal';
 import { CorexMediaType } from './services/corexService';
 import { sequenceItemsWithGrouping, smartChunkGroupedItems } from './lib/titleGrouping';
+import dragonEmblemUrl from './assets/images/dragon_vip_emblem_1798314918795.jpg';
 
 type AuthMode = 'gateway' | 'xtream' | 'm3u' | 'admin' | 'master';
 
@@ -3475,6 +3476,36 @@ const BulkExporterModal = ({
 }) => {
   const [isProcessing, setIsProcessing] = React.useState(false);
   const [posterMode, setPosterMode] = React.useState<'single' | 'split'>('single');
+  const [useDragonTheme, setUseDragonTheme] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dragon_poster_theme') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [dragonBrandName, setDragonBrandName] = React.useState<string>(() => {
+    try {
+      return localStorage.getItem('dragon_poster_brand') || 'DRAGON';
+    } catch {
+      return 'DRAGON';
+    }
+  });
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('dragon_poster_theme', useDragonTheme ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [useDragonTheme]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('dragon_poster_brand', dragonBrandName);
+    } catch {
+      // ignore storage errors
+    }
+  }, [dragonBrandName]);
 
   const handleExport = async (mode: 'download' | 'text' | 'frame') => {
     setIsProcessing(true);
@@ -3508,6 +3539,14 @@ const BulkExporterModal = ({
           item => (item.added || item.last_modified || 0)
         ).sequencedItems;
 
+        const themeOptions = {
+          theme: (useDragonTheme ? 'dragon' : 'default') as 'dragon' | 'default',
+          brandName: dragonBrandName.trim() || 'DRAGON'
+        };
+        const filePrefix = useDragonTheme
+          ? `${(dragonBrandName.trim() || 'DRAGON').toUpperCase().replace(/\s+/g, '_')}_VIP_`
+          : '';
+
         if (posterMode === 'split') {
           const chunks = smartChunkGroupedItems(
             sequencedEnrichedItems,
@@ -3516,7 +3555,7 @@ const BulkExporterModal = ({
             12
           );
           const totalChunks = chunks.length;
-          addLog(`POSTER_FRAME: SPLIT_MODE ENABLED. CREATING ${totalChunks} COLLAGES (keeping same-title variants on the same page)...`);
+          addLog(`POSTER_FRAME: SPLIT_MODE ENABLED (${totalChunks} COLLAGES · ${useDragonTheme ? 'DRAGON_4K_VIP' : 'STANDARD'})...`);
 
           const zip = new JSZip();
           const itemBaseName = selectedItems[0]?.name?.replace(/\s+/g, '_') || 'EXPORT';
@@ -3533,19 +3572,19 @@ const BulkExporterModal = ({
               (msg) => addLog(`[PART ${partNum}] ${msg}`),
               undefined,
               undefined,
-              { pageNumber: partNum, totalPages: totalChunks }
+              { pageNumber: partNum, totalPages: totalChunks, ...themeOptions }
             );
 
             // Extract the base64-encoded image string from the data URL
             const base64Data = dataUrl.split(',')[1];
-            const fileName = `${itemBaseName}_POSTER_${partNum}.jpg`;
+            const fileName = `${filePrefix}${itemBaseName}_POSTER_${partNum}.jpg`;
             zip.file(fileName, base64Data, { base64: true });
             addLog(`POSTER_FRAME: PART ${partNum} ADDED TO ZIP.`);
           }
 
           addLog("POSTER_FRAME: COMPRESSING ALL COLLAGE IMAGES INTO A ZIP ARCHIVE...");
           const zipContent = await zip.generateAsync({ type: 'blob' });
-          const zipFileName = `${itemBaseName}_POSTER_COLLECTION.zip`;
+          const zipFileName = `${filePrefix}${itemBaseName}_POSTER_COLLECTION.zip`;
 
           const a = document.createElement('a');
           a.href = URL.createObjectURL(zipContent);
@@ -3555,12 +3594,19 @@ const BulkExporterModal = ({
           document.body.removeChild(a);
           addLog(`POSTER_FRAME: ZIP FILE [${zipFileName}] DOWNLOAD SUCCESSFULLY TRIGGERED.`);
         } else {
-          addLog("POSTER_FRAME: GENERATING LUXURY COLLAGE (GROUPED VARIANTS)...");
+          addLog(`POSTER_FRAME: GENERATING ${useDragonTheme ? 'VIP DRAGON 4K OTT' : 'LUXURY'} COLLAGE (GROUPED VARIANTS)...`);
           const posterType: 'movie' | 'series' = type === 'series' ? 'series' : 'movie';
-          const dataUrl = await PosterGenerator.generateCollage(sequencedEnrichedItems, posterType, (msg) => addLog(msg));
+          const dataUrl = await PosterGenerator.generateCollage(
+            sequencedEnrichedItems,
+            posterType,
+            (msg) => addLog(msg),
+            undefined,
+            undefined,
+            themeOptions
+          );
           const a = document.createElement('a');
           a.href = dataUrl;
-          const fileName = `${selectedItems[0].name.replace(/\s+/g, '_')}_POSTER_FRAME.jpg`;
+          const fileName = `${filePrefix}${selectedItems[0].name.replace(/\s+/g, '_')}_POSTER_FRAME.jpg`;
           a.download = fileName;
           a.click();
           addLog(`POSTER_FRAME: DOWNLOADED AS [${fileName}].`);
@@ -3699,6 +3745,77 @@ const BulkExporterModal = ({
               </span>
             </button>
           </div>
+
+          {/* Separate Dragon Theme VIP 4K OTT Mark Box (Checkbox) */}
+          <div
+            className={`mt-3 p-3.5 rounded border transition-all ${
+              useDragonTheme
+                ? 'border-amber-400/80 bg-gradient-to-br from-[#1b1109] via-[#120b09] to-[#1e0b0a] shadow-[0_0_22px_rgba(245,184,65,0.22)]'
+                : 'border-amber-500/25 bg-[#0c0a08]/90 hover:border-amber-400/50'
+            }`}
+          >
+            <label
+              htmlFor="bulk-dragon-theme-checkbox"
+              className="flex items-start gap-3 cursor-pointer select-none min-h-[44px]"
+            >
+              <input
+                id="bulk-dragon-theme-checkbox"
+                type="checkbox"
+                checked={useDragonTheme}
+                onChange={(e) => setUseDragonTheme(e.target.checked)}
+                className="sr-only"
+              />
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all ${
+                  useDragonTheme
+                    ? 'bg-amber-400 border-amber-300 text-black shadow-[0_0_10px_rgba(251,191,36,0.55)]'
+                    : 'border-amber-400/60 bg-black/60 text-transparent'
+                }`}
+              >
+                <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 fill-none stroke-current stroke-[2.8]">
+                  <path d="M3 8.5l3.2 3.2L13 4.5" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+
+              <img
+                src={dragonEmblemUrl}
+                alt="Dragon crest emblem"
+                className="w-10 h-10 object-contain shrink-0 mix-blend-screen"
+              />
+
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black uppercase tracking-wider text-amber-300">
+                    Dragon Theme
+                  </span>
+                  <span className="text-[10px] font-mono text-amber-200/80 whitespace-nowrap">
+                    {useDragonTheme ? 'ON · 4K OTT VIP' : 'OFF'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-amber-100/65 leading-snug mt-0.5">
+                  Apply molten-gold Dragon crest, dragon-scale backdrop &amp; VIP 4K frame to every single or 12-item poster.
+                </p>
+              </div>
+            </label>
+
+            {useDragonTheme && (
+              <div className="mt-3 pt-2.5 border-t border-amber-400/20 flex items-center gap-2">
+                <label htmlFor="bulk-dragon-brand-input" className="text-[10px] uppercase font-bold text-amber-300/80 shrink-0">
+                  Service Name:
+                </label>
+                <input
+                  id="bulk-dragon-brand-input"
+                  type="text"
+                  maxLength={24}
+                  value={dragonBrandName}
+                  onChange={(e) => setDragonBrandName(e.target.value)}
+                  placeholder="DRAGON"
+                  className="flex-1 min-w-0 bg-black/80 border border-amber-400/45 px-2.5 py-1.5 text-xs font-bold uppercase tracking-widest text-amber-200 outline-none focus:border-amber-300 rounded"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-col gap-6 pt-6">
@@ -3724,11 +3841,17 @@ const BulkExporterModal = ({
              <button 
                 onClick={() => handleExport('frame')}
                 disabled={isProcessing}
-                className="col-span-1 sm:col-span-2 btn-hacker py-6 flex items-center justify-center gap-3 bg-purple-600 text-white border-purple-400 group transition-all hover:scale-[1.02] shadow-[0_0_20px_rgba(168,85,247,0.3)]"
+                className={`col-span-1 sm:col-span-2 btn-hacker py-6 flex items-center justify-center gap-3 group transition-all hover:scale-[1.02] ${
+                  useDragonTheme
+                    ? 'bg-gradient-to-r from-amber-600 via-yellow-400 to-amber-600 text-black border-amber-300 shadow-[0_0_26px_rgba(245,184,65,0.45)]'
+                    : 'bg-purple-600 text-white border-purple-400 shadow-[0_0_20px_rgba(168,85,247,0.3)]'
+                }`}
              >
                {isProcessing ? <Loader2 className="w-6 h-6 animate-spin" /> : <ImageIcon className="w-6 h-6 group-hover:scale-125 transition-transform" />}
                <span className="font-black text-sm uppercase">
-                 {posterMode === 'single' ? 'GENERATE_SINGLE_POSTER_FRAME' : `GENERATE_SPLIT_POSTER_FRAMES (${Math.ceil(selectedItems.length / 12)} PARTS)`}
+                 {posterMode === 'single'
+                   ? `${useDragonTheme ? 'DRAGON VIP · ' : ''}GENERATE_SINGLE_POSTER_FRAME`
+                   : `${useDragonTheme ? 'DRAGON VIP · ' : ''}GENERATE_SPLIT_POSTER_FRAMES (${Math.ceil(selectedItems.length / 12)} PARTS)`}
                </span>
              </button>
            </div>

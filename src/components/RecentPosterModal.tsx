@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Clock, 
@@ -20,6 +20,8 @@ import {
   Loader2, 
   X, 
   Copy, 
+  Check,
+  FileText,
   ExternalLink, 
   Info, 
   Eye, 
@@ -32,6 +34,13 @@ import { XtreamService } from '../lib/xtreamService';
 import { PosterGenerator } from '../services/posterGenerator';
 import { normalizeImageUrl, handleImageFallbackError } from '../lib/imageUtils';
 import { sequenceItemsWithGrouping, smartChunkGroupedItems } from '../lib/titleGrouping';
+import {
+  buildRecentUpdateMessage,
+  EpisodeUpdateSummary,
+  MessageStyle,
+  summarizeRecentEpisodes
+} from '../lib/updateMessageBuilder';
+import dragonEmblemUrl from '../assets/images/dragon_vip_emblem_1798314918795.jpg';
 
 export interface RecentPosterModalProps {
   isOpen: boolean;
@@ -140,6 +149,55 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [progressStatus, setProgressStatus] = useState<string>('');
   const [searchFilter, setSearchFilter] = useState<string>('');
+  const [useDragonTheme, setUseDragonTheme] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dragon_poster_theme') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [dragonBrandName, setDragonBrandName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('dragon_poster_brand') || 'DRAGON';
+    } catch {
+      return 'DRAGON';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dragon_poster_theme', useDragonTheme ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [useDragonTheme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('dragon_poster_brand', dragonBrandName);
+    } catch {
+      // ignore storage errors
+    }
+  }, [dragonBrandName]);
+
+  // --- Update Text Message Generator State ---
+  const [showTextModal, setShowTextModal] = useState<boolean>(false);
+  const [msgIncludeMovies, setMsgIncludeMovies] = useState<boolean>(true);
+  const [msgIncludeSeries, setMsgIncludeSeries] = useState<boolean>(true);
+  const [msgIncludeCategory, setMsgIncludeCategory] = useState<boolean>(true);
+  const [msgIncludeEpisodes, setMsgIncludeEpisodes] = useState<boolean>(true);
+  const [msgUseDragonHeader, setMsgUseDragonHeader] = useState<boolean>(false);
+  const [msgStyle, setMsgStyle] = useState<MessageStyle>('vip_whatsapp');
+  const [msgWhatsappBold, setMsgWhatsappBold] = useState<boolean>(true);
+  const [msgExtraSpacing, setMsgExtraSpacing] = useState<boolean>(false);
+  const [msgCustomText, setMsgCustomText] = useState<string>('');
+  const [msgCopied, setMsgCopied] = useState<boolean>(false);
+  const [isScanningEpisodes, setIsScanningEpisodes] = useState<boolean>(false);
+  const [epScanDone, setEpScanDone] = useState<number>(0);
+  const [epScanTotal, setEpScanTotal] = useState<number>(0);
+  const [episodeSummaries, setEpisodeSummaries] = useState<Map<number, EpisodeUpdateSummary>>(new Map());
+  const seriesInfoCacheRef = useRef<Map<number, any>>(new Map());
+  const epScanAbortRef = useRef<boolean>(false);
 
   // Sync initial type when opened
   useEffect(() => {
@@ -204,6 +262,176 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
 
     return filtered.sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a));
   }, [rawPool, timeAnchor, latestTimestampInPool, hours, searchFilter, groupVariantsTogether]);
+
+  // Combined recent Movies + Web Series for the selected time window (used by Text Message Generator)
+  const combinedCutoffMs = useMemo(() => {
+    const computeLatest = (arr: any[]) => {
+      let maxTs = 0;
+      for (const item of arr) {
+        const ts = getItemTimestampMs(item);
+        if (ts > maxTs) maxTs = ts;
+      }
+      return maxTs > 0 ? maxTs : Date.now();
+    };
+    const pool = [...movies, ...series];
+    const anchorMs = timeAnchor === 'latest' ? computeLatest(pool) : Date.now();
+    return anchorMs - (hours * 3600 * 1000);
+  }, [movies, series, timeAnchor, hours]);
+
+  const recentMoviesForMsg = useMemo(() => {
+    const filtered = movies.filter(m => getItemTimestampMs(m) >= combinedCutoffMs);
+    return filtered.sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a));
+  }, [movies, combinedCutoffMs]);
+
+  const recentSeriesForMsg = useMemo(() => {
+    const filtered = series.filter(s => getItemTimestampMs(s) >= combinedCutoffMs);
+    return filtered.sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a));
+  }, [series, combinedCutoffMs]);
+
+  // Rebuild formatted text message whenever filters/data/episode results change
+  const generatedMessageText = useMemo(() => {
+    return buildRecentUpdateMessage({
+      hours,
+      movies: recentMoviesForMsg,
+      series: recentSeriesForMsg,
+      vodCats,
+      seriesCats,
+      episodeSummaries,
+      includeMovies: msgIncludeMovies,
+      includeSeries: msgIncludeSeries,
+      includeCategory: msgIncludeCategory,
+      includeEpisodes: msgIncludeEpisodes,
+      useDragonBranding: msgUseDragonHeader,
+      brandName: dragonBrandName.trim() || 'DRAGON',
+      messageStyle: msgStyle,
+      whatsappBold: msgWhatsappBold,
+      extraSpacing: msgExtraSpacing
+    });
+  }, [
+    hours,
+    recentMoviesForMsg,
+    recentSeriesForMsg,
+    vodCats,
+    seriesCats,
+    episodeSummaries,
+    msgIncludeMovies,
+    msgIncludeSeries,
+    msgIncludeCategory,
+    msgIncludeEpisodes,
+    msgUseDragonHeader,
+    dragonBrandName,
+    msgStyle,
+    msgWhatsappBold,
+    msgExtraSpacing
+  ]);
+
+  useEffect(() => {
+    setMsgCustomText(generatedMessageText);
+  }, [generatedMessageText]);
+
+  const scanRecentSeriesEpisodes = async (forceRefresh = false) => {
+    if (!xtream || recentSeriesForMsg.length === 0) return;
+
+    epScanAbortRef.current = false;
+    setIsScanningEpisodes(true);
+    const MAX_SCAN = 80;
+    const targets = recentSeriesForMsg.slice(0, MAX_SCAN);
+    setEpScanTotal(targets.length);
+    setEpScanDone(0);
+
+    const nextSummaries = new Map<number, EpisodeUpdateSummary>(episodeSummaries);
+    const BATCH_SIZE = 6;
+    let completed = 0;
+
+    for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+      if (epScanAbortRef.current) break;
+      const batch = targets.slice(i, i + BATCH_SIZE);
+
+      await Promise.all(
+        batch.map(async (s) => {
+          const sid = Number(s.series_id);
+          if (!sid || isNaN(sid)) return;
+          try {
+            let info = !forceRefresh ? seriesInfoCacheRef.current.get(sid) : undefined;
+            if (!info) {
+              info = await xtream.getSeriesInfo(sid);
+              seriesInfoCacheRef.current.set(sid, info);
+            }
+            const summary = summarizeRecentEpisodes(info, combinedCutoffMs);
+            nextSummaries.set(sid, summary);
+          } catch {
+            // Skip failed series without blocking the rest of the message
+          } finally {
+            completed++;
+            setEpScanDone(completed);
+          }
+        })
+      );
+
+      setEpisodeSummaries(new Map(nextSummaries));
+    }
+
+    setIsScanningEpisodes(false);
+    addLog(`UPDATE_MSG: EPISODE SCAN COMPLETE (${completed}/${targets.length} SERIES CHECKED).`);
+  };
+
+  const handleOpenTextModal = () => {
+    setMsgUseDragonHeader(useDragonTheme);
+    setMsgCopied(false);
+    setShowTextModal(true);
+    if (xtream && recentSeriesForMsg.length > 0) {
+      void scanRecentSeriesEpisodes(false);
+    }
+  };
+
+  const handleCloseTextModal = () => {
+    epScanAbortRef.current = true;
+    setIsScanningEpisodes(false);
+    setShowTextModal(false);
+  };
+
+  const handleCopyPlainMessage = async () => {
+    const textToCopy = msgCustomText || generatedMessageText;
+    if (!textToCopy) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(textToCopy);
+      } else {
+        throw new Error('clipboard_unavailable');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = textToCopy;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    setMsgCopied(true);
+    addLog(`UPDATE_MSG: COPIED ${hours}H UPDATE TEXT (${recentMoviesForMsg.length} MOVIES, ${recentSeriesForMsg.length} SERIES).`);
+    setTimeout(() => setMsgCopied(false), 2500);
+  };
+
+  const handleDownloadTextMessage = () => {
+    const textToSave = msgCustomText || generatedMessageText;
+    if (!textToSave) return;
+    const blob = new Blob([textToSave], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const prefix = msgUseDragonHeader ? `${(dragonBrandName.trim() || 'DRAGON').toUpperCase().replace(/\s+/g, '_')}_` : '';
+    a.download = `${prefix}UPDATES_${hours}H.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   // Pre-calculate variant counts to show badges on multi-language versions of the same title
   const variantInfoMap = useMemo(() => {
@@ -310,7 +538,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
     addLog(`RECENT_POSTER_GEN: INITIATED FOR ${enrichedSelectedItems.length} ${contentType.toUpperCase()}S (${hours}H WINDOW)...`);
 
     try {
-      const itemBaseName = `${contentType === 'series' ? 'SERIES' : 'MOVIES'}_RECENT_${hours}H`;
+      const itemBaseName = `${useDragonTheme ? `${(dragonBrandName.trim() || 'DRAGON').toUpperCase().replace(/\s+/g, '_')}_VIP_` : ''}${contentType === 'series' ? 'SERIES' : 'MOVIES'}_RECENT_${hours}H`;
 
       // Sequence variants together so all language versions (Hindi, Turkish, etc.) appear consecutively in order
       const finalItems = groupVariantsTogether
@@ -320,6 +548,12 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
             item => getItemTimestampMs(item)
           ).sequencedItems
         : enrichedSelectedItems;
+
+      const themeOptions = {
+        theme: (useDragonTheme ? 'dragon' : 'default') as 'dragon' | 'default',
+        brandName: dragonBrandName.trim() || 'DRAGON',
+        subtitle: customSubtitle.trim() || undefined
+      };
 
       if (posterMode === 'split') {
         const chunks = groupVariantsTogether
@@ -339,7 +573,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
             })();
 
         const totalChunks = chunks.length;
-        addLog(`POSTER_FRAME: SPLIT_MODE ACTIVATED (${totalChunks} PARTS). VARIANT_GROUPING: ${groupVariantsTogether ? 'ACTIVE (PREVENTING SPLITS)' : 'OFF'}...`);
+        addLog(`POSTER_FRAME: SPLIT_MODE ACTIVATED (${totalChunks} PARTS) · THEME: ${useDragonTheme ? 'DRAGON_4K_VIP' : 'STANDARD'}. VARIANT_GROUPING: ${groupVariantsTogether ? 'ACTIVE (PREVENTING SPLITS)' : 'OFF'}...`);
 
         const zip = new JSZip();
 
@@ -359,12 +593,13 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
               setProgressStatus(msg);
               addLog(`[PART ${partNum}] ${msg}`);
             },
-            undefined,
+            themeOptions.subtitle,
             cleanTitle,
             { 
               columns,
               pageNumber: partNum,
-              totalPages: totalChunks
+              totalPages: totalChunks,
+              ...themeOptions
             }
           );
 
@@ -388,7 +623,7 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
 
         addLog(`POSTER_FRAME: DOWNLOADED ZIP ARCHIVE [${zipFileName}].`);
       } else {
-        setProgressStatus('RENDERING HIGH-RES CANVAS...');
+        setProgressStatus(useDragonTheme ? 'RENDERING VIP DRAGON 4K POSTER...' : 'RENDERING HIGH-RES CANVAS...');
         const cleanTitle = customHeadline || (contentType === 'series' 
           ? 'RECENTLY UPDATED WEB SERIES / EPISODES' 
           : 'RECENTLY ADDED MOVIES');
@@ -400,12 +635,13 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
             setProgressStatus(msg);
             addLog(msg);
           },
-          undefined,
+          themeOptions.subtitle,
           cleanTitle,
           { 
             columns,
             pageNumber: 1,
-            totalPages: 1
+            totalPages: 1,
+            ...themeOptions
           }
         );
 
@@ -745,6 +981,77 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                     {groupVariantsTogether ? 'ACTIVE' : 'OFF'}
                   </button>
                 </div>
+
+                {/* Separate Dragon Theme VIP 4K OTT Mark Box (Checkbox) */}
+                <div
+                  className={`mt-2 p-3 rounded border transition-all ${
+                    useDragonTheme
+                      ? 'border-amber-400/80 bg-gradient-to-br from-[#1b1109] via-[#120b09] to-[#1e0b0a] shadow-[0_0_20px_rgba(245,184,65,0.22)]'
+                      : 'border-amber-500/25 bg-[#0c0a08]/90 hover:border-amber-400/50'
+                  }`}
+                >
+                  <label
+                    htmlFor="recent-dragon-theme-checkbox"
+                    className="flex items-start gap-3 cursor-pointer select-none min-h-[44px]"
+                  >
+                    <input
+                      id="recent-dragon-theme-checkbox"
+                      type="checkbox"
+                      checked={useDragonTheme}
+                      onChange={(e) => setUseDragonTheme(e.target.checked)}
+                      className="sr-only"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all ${
+                        useDragonTheme
+                          ? 'bg-amber-400 border-amber-300 text-black shadow-[0_0_10px_rgba(251,191,36,0.55)]'
+                          : 'border-amber-400/60 bg-black/60 text-transparent'
+                      }`}
+                    >
+                      <svg viewBox="0 0 16 16" className="w-3.5 h-3.5 fill-none stroke-current stroke-[2.8]">
+                        <path d="M3 8.5l3.2 3.2L13 4.5" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </span>
+
+                    <img
+                      src={dragonEmblemUrl}
+                      alt="Dragon crest emblem"
+                      className="w-9 h-9 object-contain shrink-0 mix-blend-screen"
+                    />
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                          Dragon Theme
+                        </span>
+                        <span className="text-[9px] font-mono text-amber-200/80 whitespace-nowrap">
+                          {useDragonTheme ? 'ON · 4K VIP' : 'OFF'}
+                        </span>
+                      </div>
+                      <p className="text-[9px] text-amber-100/65 leading-snug mt-0.5">
+                        VIP Dragon 4K OTT frame, gold crest &amp; scale backdrop on every single or 12-item poster.
+                      </p>
+                    </div>
+                  </label>
+
+                  {useDragonTheme && (
+                    <div className="mt-2.5 pt-2.5 border-t border-amber-400/20 flex items-center gap-2">
+                      <label htmlFor="recent-dragon-brand-input" className="text-[9px] uppercase font-bold text-amber-300/80 shrink-0">
+                        Service Name:
+                      </label>
+                      <input
+                        id="recent-dragon-brand-input"
+                        type="text"
+                        maxLength={24}
+                        value={dragonBrandName}
+                        onChange={(e) => setDragonBrandName(e.target.value)}
+                        placeholder="DRAGON"
+                        className="flex-1 min-w-0 bg-black/80 border border-amber-400/45 px-2 py-1 text-[10px] font-bold uppercase tracking-widest text-amber-200 outline-none focus:border-amber-300 rounded"
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -910,11 +1217,28 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
 
           {/* Footer Action Buttons */}
           <div className="border-t border-[#00FF00]/20 pt-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="text-[9px] opacity-60 font-mono text-center sm:text-left">
-              Target: <span className="text-[#00FF00] font-bold">{enrichedSelectedItems.length} Items</span> | Window: <span className="text-[#00FF00] font-bold">{hours}h</span> | Mode: <span className="text-[#00FF00] font-bold">{posterMode.toUpperCase()}</span>
+            <div className="text-[9px] opacity-75 font-mono text-center sm:text-left">
+              Target: <span className="text-[#00FF00] font-bold">{enrichedSelectedItems.length} Items</span> · Window: <span className="text-[#00FF00] font-bold">{hours}h</span> · Mode: <span className="text-[#00FF00] font-bold">{posterMode.toUpperCase()}</span> · Theme: <span className={useDragonTheme ? 'text-amber-300 font-bold' : 'text-white/70 font-bold'}>{useDragonTheme ? 'DRAGON 4K VIP' : 'STANDARD'}</span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
+              {/* Copy Text Message Button */}
+              <button
+                id="open-recent-text-msg-btn"
+                type="button"
+                onClick={handleOpenTextModal}
+                disabled={isProcessing || (recentMoviesForMsg.length === 0 && recentSeriesForMsg.length === 0)}
+                className={`py-2.5 px-3.5 border font-bold text-xs uppercase transition-all flex items-center gap-2 disabled:opacity-30 disabled:cursor-not-allowed ${
+                  useDragonTheme
+                    ? 'border-amber-400/80 bg-amber-500/10 hover:bg-amber-400 hover:text-black text-amber-300'
+                    : 'border-emerald-400/70 bg-emerald-500/10 hover:bg-emerald-400 hover:text-black text-emerald-300'
+                }`}
+                title="Generate & copy WhatsApp/Telegram text message for movies, series & new episodes"
+              >
+                <FileText className="w-4 h-4" />
+                <span>Copy Text Msg</span>
+              </button>
+
               {/* Export M3U Button */}
               <button
                 id="export-recent-m3u-btn"
@@ -934,7 +1258,11 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                 type="button"
                 onClick={handleGeneratePosters}
                 disabled={isProcessing || enrichedSelectedItems.length === 0}
-                className="flex-1 sm:flex-initial py-2.5 px-5 bg-[#00FF00] hover:bg-[#00FF00]/90 text-black font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(0,255,0,0.4)] disabled:opacity-40 disabled:cursor-not-allowed group"
+                className={`flex-1 sm:flex-initial py-2.5 px-5 font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed group ${
+                  useDragonTheme
+                    ? 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-black shadow-[0_0_24px_rgba(245,184,65,0.45)] hover:brightness-105'
+                    : 'bg-[#00FF00] hover:bg-[#00FF00]/90 text-black shadow-[0_0_20px_rgba(0,255,0,0.4)]'
+                }`}
               >
                 {isProcessing ? (
                   <>
@@ -946,8 +1274,8 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                     <ImageIcon className="w-4 h-4 group-hover:scale-110 transition-transform" />
                     <span>
                       {posterMode === 'single'
-                        ? `Generate Poster (${enrichedSelectedItems.length})`
-                        : `Generate ZIP (${estimatedParts} Parts)`}
+                        ? `${useDragonTheme ? 'Dragon ' : ''}Generate Poster (${enrichedSelectedItems.length})`
+                        : `${useDragonTheme ? 'Dragon ' : ''}Generate ZIP (${estimatedParts} Parts)`}
                     </span>
                   </>
                 )}
@@ -967,18 +1295,22 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
               onClick={() => setPreviewImage(null)}
             >
               <div
-                className="max-w-4xl w-full max-h-[90vh] bg-[#050505] hacker-border p-4 flex flex-col space-y-3"
+                className={`max-w-4xl w-full max-h-[90vh] bg-[#050505] p-4 flex flex-col space-y-3 border ${
+                  useDragonTheme ? 'border-amber-400/60 shadow-[0_0_40px_rgba(245,184,65,0.25)]' : 'hacker-border'
+                }`}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-between border-b border-[#00FF00]/20 pb-2">
-                  <span className="text-xs font-black uppercase text-[#00FF00]">
-                    Generated Poster Collage Preview
+                <div className={`flex items-center justify-between border-b pb-2 ${useDragonTheme ? 'border-amber-400/25' : 'border-[#00FF00]/20'}`}>
+                  <span className={`text-xs font-black uppercase ${useDragonTheme ? 'text-amber-300' : 'text-[#00FF00]'}`}>
+                    {useDragonTheme ? `${dragonBrandName.trim() || 'DRAGON'} 4K OTT VIP Poster Preview` : 'Generated Poster Collage Preview'}
                   </span>
                   <div className="flex items-center gap-2">
                     <a
                       href={previewImage}
-                      download={`RECENT_${contentType.toUpperCase()}_${hours}H.jpg`}
-                      className="px-3 py-1 bg-[#00FF00] text-black font-black text-[10px] uppercase flex items-center gap-1 rounded"
+                      download={`${useDragonTheme ? `${(dragonBrandName.trim() || 'DRAGON').toUpperCase().replace(/\s+/g, '_')}_VIP_` : ''}RECENT_${contentType.toUpperCase()}_${hours}H.jpg`}
+                      className={`px-3 py-1 font-black text-[10px] uppercase flex items-center gap-1 rounded ${
+                        useDragonTheme ? 'bg-amber-400 text-black' : 'bg-[#00FF00] text-black'
+                      }`}
                     >
                       <Download className="w-3.5 h-3.5" /> Download JPG
                     </a>
@@ -997,6 +1329,265 @@ export const RecentPosterModal: React.FC<RecentPosterModalProps> = ({
                     alt="Generated Poster"
                     className="max-w-full h-auto object-contain rounded shadow-2xl border border-white/10"
                   />
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Update Text Message Preview & Copy Modal */}
+        <AnimatePresence>
+          {showTextModal && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="fixed inset-0 z-[260] flex items-center justify-center p-3 sm:p-6 bg-black/95 backdrop-blur-2xl"
+              onClick={handleCloseTextModal}
+            >
+              <div
+                className={`w-full max-w-3xl max-h-[90vh] bg-[#070606] p-4 sm:p-6 flex flex-col gap-4 border rounded ${
+                  msgUseDragonHeader
+                    ? 'border-amber-400/70 shadow-[0_0_45px_rgba(245,184,65,0.22)] text-amber-100'
+                    : 'border-[#00FF00]/50 shadow-[0_0_40px_rgba(0,255,0,0.16)] text-[#00FF00]'
+                }`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Header */}
+                <div className={`flex items-start justify-between gap-3 border-b pb-3 ${msgUseDragonHeader ? 'border-amber-400/25' : 'border-[#00FF00]/20'}`}>
+                  <div className="min-w-0">
+                    <h3 className={`text-sm sm:text-base font-black uppercase tracking-wider flex items-center gap-2 ${msgUseDragonHeader ? 'text-amber-300' : 'text-[#00FF00]'}`}>
+                      <FileText className="w-4 h-4 shrink-0" />
+                      <span>Recent Update Text Message</span>
+                    </h3>
+                    <p className="text-[10px] text-white/60 mt-0.5 font-mono">
+                      Window: {hours}h ({timeAnchor === 'latest' ? 'Latest Upload Anchor' : 'Live Clock'}) · {recentMoviesForMsg.length} Movies · {recentSeriesForMsg.length} Web Series
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCloseTextModal}
+                    className="p-1.5 text-white/50 hover:text-white hover:bg-white/10 rounded transition-colors shrink-0"
+                    title="Close"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Theme & WhatsApp Spacing Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase">
+                  <div className="flex items-center gap-1 p-1 rounded border border-white/15 bg-black/70">
+                    <button
+                      type="button"
+                      onClick={() => setMsgStyle('vip_whatsapp')}
+                      className={`px-2.5 py-1 rounded transition-colors whitespace-nowrap ${
+                        msgStyle === 'vip_whatsapp'
+                          ? msgUseDragonHeader
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-[#00FF00] text-black'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      VIP WhatsApp
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMsgStyle('clean')}
+                      className={`px-2.5 py-1 rounded transition-colors whitespace-nowrap ${
+                        msgStyle === 'clean'
+                          ? msgUseDragonHeader
+                            ? 'bg-amber-400 text-black'
+                            : 'bg-[#00FF00] text-black'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      Clean Simple
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {[
+                      { id: 'msg-wa-bold', label: 'Bold *Titles*', checked: msgWhatsappBold, toggle: () => setMsgWhatsappBold(v => !v) },
+                      { id: 'msg-extra-gap', label: 'Extra Gap', checked: msgExtraSpacing, toggle: () => setMsgExtraSpacing(v => !v) }
+                    ].map(opt => (
+                      <label
+                        key={opt.id}
+                        htmlFor={opt.id}
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded border cursor-pointer select-none transition-colors ${
+                          opt.checked
+                            ? msgUseDragonHeader
+                              ? 'border-amber-400/75 bg-amber-400/15 text-amber-200'
+                              : 'border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00]'
+                            : 'border-white/15 bg-black/50 text-white/50 hover:border-white/30'
+                        }`}
+                      >
+                        <input
+                          id={opt.id}
+                          type="checkbox"
+                          checked={opt.checked}
+                          onChange={opt.toggle}
+                          className="sr-only"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className={`w-3.5 h-3.5 rounded-sm border flex items-center justify-center shrink-0 ${
+                            opt.checked
+                              ? msgUseDragonHeader
+                                ? 'bg-amber-400 border-amber-300 text-black'
+                                : 'bg-[#00FF00] border-[#00FF00] text-black'
+                              : 'border-white/40 bg-transparent text-transparent'
+                          }`}
+                        >
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        </span>
+                        <span className="whitespace-nowrap">{opt.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Content Checkboxes */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-bold uppercase">
+                  {[
+                    { id: 'msg-inc-movies', label: `Movies (${recentMoviesForMsg.length})`, checked: msgIncludeMovies, toggle: () => setMsgIncludeMovies(v => !v) },
+                    { id: 'msg-inc-series', label: `Series (${recentSeriesForMsg.length})`, checked: msgIncludeSeries, toggle: () => setMsgIncludeSeries(v => !v) },
+                    { id: 'msg-inc-cat', label: 'Category', checked: msgIncludeCategory, toggle: () => setMsgIncludeCategory(v => !v) },
+                    { id: 'msg-inc-eps', label: 'Episode #', checked: msgIncludeEpisodes, toggle: () => setMsgIncludeEpisodes(v => !v) },
+                    { id: 'msg-inc-dragon', label: 'Dragon Title', checked: msgUseDragonHeader, toggle: () => setMsgUseDragonHeader(v => !v) }
+                  ].map(opt => (
+                    <label
+                      key={opt.id}
+                      htmlFor={opt.id}
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded border cursor-pointer select-none transition-colors ${
+                        opt.checked
+                          ? msgUseDragonHeader
+                            ? 'border-amber-400/75 bg-amber-400/15 text-amber-200'
+                            : 'border-[#00FF00] bg-[#00FF00]/15 text-[#00FF00]'
+                          : 'border-white/15 bg-black/50 text-white/50 hover:border-white/30'
+                      }`}
+                    >
+                      <input
+                        id={opt.id}
+                        type="checkbox"
+                        checked={opt.checked}
+                        onChange={opt.toggle}
+                        className="sr-only"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`w-3.5 h-3.5 rounded-sm border flex items-center justify-center shrink-0 ${
+                          opt.checked
+                            ? msgUseDragonHeader
+                              ? 'bg-amber-400 border-amber-300 text-black'
+                              : 'bg-[#00FF00] border-[#00FF00] text-black'
+                            : 'border-white/40 bg-transparent text-transparent'
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                      <span className="truncate whitespace-nowrap">{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                {/* Episode Scan Status & Action */}
+                {xtream && recentSeriesForMsg.length > 0 && msgIncludeSeries && msgIncludeEpisodes && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded bg-black/70 border border-white/10 text-[10px] font-mono">
+                    <div className="flex items-center gap-2 text-white/80 min-w-0">
+                      {isScanningEpisodes ? (
+                        <>
+                          <Loader2 className={`w-3.5 h-3.5 animate-spin shrink-0 ${msgUseDragonHeader ? 'text-amber-300' : 'text-[#00FF00]'}`} />
+                          <span>Checking newly added episodes: {epScanDone} / {epScanTotal} series...</span>
+                        </>
+                      ) : (
+                        <span className="text-white/70">
+                          Episode check: {episodeSummaries.size > 0 ? `${epScanDone || episodeSummaries.size} series checked` : 'Ready'}
+                          {recentSeriesForMsg.length > 80 ? ' (first 80 recent series scanned)' : ''}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {isScanningEpisodes ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            epScanAbortRef.current = true;
+                          }}
+                          className="px-2.5 py-1 rounded border border-red-400/60 text-red-300 hover:bg-red-500/20 uppercase font-bold"
+                        >
+                          Stop
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => scanRecentSeriesEpisodes(true)}
+                          className={`px-2.5 py-1 rounded border uppercase font-bold flex items-center gap-1.5 ${
+                            msgUseDragonHeader
+                              ? 'border-amber-400/50 text-amber-300 hover:bg-amber-400/15'
+                              : 'border-[#00FF00]/50 text-[#00FF00] hover:bg-[#00FF00]/15'
+                          }`}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Re-check Episodes</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Editable Message Textarea */}
+                <textarea
+                  id="recent-update-message-textarea"
+                  value={msgCustomText}
+                  onChange={(e) => setMsgCustomText(e.target.value)}
+                  rows={14}
+                  className={`flex-1 min-h-[240px] w-full bg-black/90 border p-3.5 text-xs sm:text-[13px] leading-relaxed font-mono rounded outline-none resize-none custom-scrollbar ${
+                    msgUseDragonHeader
+                      ? 'border-amber-400/35 text-amber-50 focus:border-amber-400'
+                      : 'border-[#00FF00]/30 text-white focus:border-[#00FF00]'
+                  }`}
+                  placeholder="Generated update message will appear here..."
+                />
+
+                {/* Footer Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
+                  <span className="text-[10px] font-mono text-white/50">
+                    {msgCustomText.length} characters · Edit text directly if needed
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadTextMessage}
+                      className="px-3.5 py-2 border border-white/25 text-white/80 hover:text-white hover:bg-white/10 font-bold text-xs uppercase rounded flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download TXT</span>
+                    </button>
+                    <button
+                      id="copy-recent-update-msg-btn"
+                      type="button"
+                      onClick={handleCopyPlainMessage}
+                      className={`px-5 py-2 font-black text-xs uppercase rounded flex items-center gap-2 transition-all ${
+                        msgCopied
+                          ? 'bg-emerald-400 text-black'
+                          : msgUseDragonHeader
+                            ? 'bg-gradient-to-r from-amber-500 via-yellow-400 to-amber-500 text-black hover:brightness-105'
+                            : 'bg-[#00FF00] text-black hover:bg-[#00FF00]/90'
+                      }`}
+                    >
+                      {msgCopied ? (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-4 h-4" />
+                          <span>Copy Message</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             </motion.div>
